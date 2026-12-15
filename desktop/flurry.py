@@ -4,6 +4,7 @@ import random
 import sys
 import os
 import time
+import traceback
 from pathlib import Path
 from dataclasses import dataclass, field
 from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QSettings
@@ -108,6 +109,7 @@ class Scene(QWidget):
         self.balls = []
         self.drag = None
         self.last = QPointF()
+        self.pointer = None
         self.reset()
 
     def reset(self):
@@ -363,6 +365,20 @@ class Scene(QWidget):
 
     def step(self):
         self.tick+=1
+        position=self.mapFromGlobal(QCursor.pos())
+        if self.pointer is not None and not self.drag and not TEST:
+            dx=position.x()-self.pointer.x()
+            if abs(dx)>10 and self.rect().contains(position):
+                for d in self.edges.values():
+                    if d.x<=position.x()<d.x+d.width and abs(d.y-position.y())<22:
+                        i=d.index(position.x())
+                        if position.y()<d.y-d.snow[i]:
+                            for j in range(max(0,i-5),min(len(d.snow),i+6)):
+                                if d.snow[j]>0:
+                                    self.scatter(d.x+j*5,d.y-d.snow[j],d.snow[j],max(-6,min(6,dx/8)))
+                                    d.snow[j]=0
+                        break
+        self.pointer=position
         self.push()
         self.physics()
         mode=self.config['mode']
@@ -451,6 +467,8 @@ class Scene(QWidget):
             if key:
                 region-=QRegion(int(d.x),int(d.y),d.width,d.height)
         p.restore()
+        if self.config.get('behind'):
+            p.setClipRegion(region)
         for x,y,vx,vy,r,m in self.flakes:
             if mode in (1,2,6):
                 p.setPen(QPen(QColor(220,237,255,170),1.3))
@@ -461,6 +479,7 @@ class Scene(QWidget):
                 p.drawEllipse(QPointF(x,y),r*65,r*15)
             else:
                 dot(x,y,r,color)
+        p.setClipping(False)
         for b in self.balls:
             for cy,r in b.parts():
                 grad=QRadialGradient(QPointF(b.x-r*.3,cy-r*.4),r*1.5)
@@ -504,6 +523,7 @@ class Scene(QWidget):
 def test(scene,fixture):
     assert not scene.truck.isNull()
     assert any(row[0]==int(fixture.winId()) for row in frames(True)), 'native window missing'
+    scene.reset()
     scene.edges[1]=Ridge(100,160,300,120)
     scene.edges[2]=Ridge(230,340,350,120)
     scene.edges[1].snow=[7.]*60
@@ -533,6 +553,11 @@ def test(scene,fixture):
     assert len(scene.balls)==4
     for _ in range(15):
         scene.step()
+    for mode in range(10):
+        scene.config['mode']=mode
+        scene.flakes=[]
+        scene.step()
+        assert not scene.grab().isNull()
     scene.grab()
     scene.input.grab()
     Path('passed.txt').write_text('Native window, plow, snow transfer, rolling, stacking, impact and drawing passed')
@@ -544,8 +569,16 @@ def main():
     if sys.platform.startswith('linux') and not TEST and (app.platformName()!='xcb' or os.getenv('XDG_SESSION_TYPE')=='wayland'):
         QMessageBox.information(None,'Flurry','Please sign into an X11 session with compositing enabled.')
         return 1
+    if sys.platform.startswith('linux') and not TEST:
+        from Xlib import display
+        connection=display.Display()
+        owner=connection.get_selection_owner(connection.intern_atom('_NET_WM_CM_S%d' % connection.get_default_screen()))
+        connection.close()
+        if not owner:
+            QMessageBox.information(None,'Flurry','Enable desktop compositing before starting Flurry.')
+            return 1
     settings=QSettings('Flurry','Desktop')
-    config={'mode':0,'amount':1,'lights':False}
+    config={'mode':0,'amount':1,'lights':False,'behind':False}
     if not TEST:
         for k,v in config.items():
             config[k]=settings.value(k,v,type=type(v))
@@ -553,6 +586,10 @@ def main():
     for scene in scenes:
         scene.show()
     if TEST:
+        def fail(kind, value, tb):
+            Path('passed.txt').write_text(''.join(traceback.format_exception(kind,value,tb)))
+            os._exit(1)
+        sys.excepthook=fail
         fixture=QWidget()
         fixture.setWindowTitle('Flurry test window')
         fixture.resize(360,200)
@@ -568,7 +605,6 @@ def main():
             else:
                 app.exit(0)
         QTimer.singleShot(900,verify)
-        return app.exec()
     icon=QIcon(str(ROOT/'Icon.png' if getattr(sys,'frozen',False) else ROOT/'Artwork/Icon.png'))
     tray=QSystemTrayIcon(icon)
     menu=QMenu()
@@ -594,6 +630,10 @@ def main():
             action.setCheckable(True)
             action.setChecked(config[key]==i)
             action.triggered.connect(lambda checked,k=key,n=i:change(k,n))
+    behind=menu.addAction('Flakes behind windows')
+    behind.setCheckable(True)
+    behind.setChecked(config['behind'])
+    behind.toggled.connect(lambda on:change('behind',on))
     lights=menu.addAction('Window Lights')
     lights.setCheckable(True)
     lights.setChecked(config['lights'])
@@ -606,7 +646,7 @@ def main():
     tray.setContextMenu(menu)
     tray.setToolTip('Flurry')
     tray.show()
-    if not tray.isSystemTrayAvailable():
+    if not TEST and not tray.isSystemTrayAvailable():
         menu.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
         menu.setWindowTitle('Flurry')
         menu.show()
