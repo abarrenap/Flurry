@@ -30,6 +30,7 @@ class Ridge:
     snow: list = field(default_factory=list)
 
     def __post_init__(self):
+        self.edge_mass = {-1:0.,1:0.}
         self.snow = [0.] * math.ceil(self.width/5)
 
     def index(self, x):
@@ -165,7 +166,6 @@ class Scene(QWidget):
         self.blade = None
         self.parked = False
         self.fall = 0
-        self.load = 0
         self.drag = None
 
     def scatter(self, x, y, mass, speed=0):
@@ -187,6 +187,7 @@ class Scene(QWidget):
                 d = Ridge(x,y,w,h)
             elif w != d.width:
                 new = Ridge(x,y,w,h)
+                new.edge_mass=d.edge_mass
                 for i,m in enumerate(d.snow):
                     if m<=0:
                         continue
@@ -278,21 +279,42 @@ class Scene(QWidget):
         left=108 if self.facing>0 else 8
         self.blade[0]=max(left,min(self.width()-116+left,self.blade[0]))
         x,y=self.blade
-        if dx:
-            for d in self.edges.values():
-                if abs(y-d.y)<=12 and d.x<=x<d.x+d.width:
-                    i=d.index(x)
-                    self.load+=d.snow[i]
-                    d.snow[i]=0
-                    if not 0<=i+dx<len(d.snow):
-                        if d.height and self.load:
-                            self.scatter(x,d.y+1,self.load,dx*1.3)
-                        self.load=0
-                    break
-            for b in self.balls[:]:
-                if abs(b.x-x)<b.radii[0]+6 and y-28<=b.y<=y+12:
-                    self.load+=sum(math.pi*r*r/5 for r in b.radii)
-                    self.balls.remove(b)
+        for d in self.edges.values():
+            if abs(y-d.y)<=12 and d.x<=x<d.x+d.width:
+                self.sweep_blade(d,x,y,dx)
+                break
+
+    def sweep_blade(self,d,x,y,dx):
+        i=d.index(x)
+        mass=d.snow[i]
+        d.snow[i]=0
+        for b in self.balls[:]:
+            if b is not self.drag and abs(b.x-x)<b.radii[0]+7 and y-28<=b.y<=y+12:
+                mass+=sum(math.pi*r*r/5 for r in b.radii)
+                self.balls.remove(b)
+        distance=len(d.snow)-1-i if dx>0 else i
+        if not distance:
+            if d.height:
+                mass+=d.edge_mass[dx]
+                d.edge_mass[dx]=0
+                if mass:
+                    edge=d.x+d.width+1 if dx>0 else d.x-1
+                    self.scatter(max(0,min(self.width()-1,edge)),d.y+1,mass,dx*1.3)
+            return
+        for step in range(1,distance+1):
+            if mass<=0:
+                break
+            j=i+dx*step
+            moved=min(mass,max(0,max(22,47-step*1.6)-d.snow[j]))
+            d.snow[j]+=moved
+            mass-=moved
+        if d.height:
+            d.edge_mass[dx]+=mass
+        for step in range(1,min(30,distance)):
+            j=i+dx*step
+            delta=max(0,(d.snow[j]-d.snow[j+dx]-3)*.5)
+            d.snow[j]-=delta
+            d.snow[j+dx]+=delta
 
     def waddle(self):
         if not self.config['penguins']:
@@ -370,23 +392,15 @@ class Scene(QWidget):
                 self.blade[1]+=self.fall
             return
         d=self.edges[self.route]
-        for b in self.balls[:]:
-            if b is not self.drag and x-16<=b.x<=x+8+b.radii[0] and y-28<=b.y<=y+12:
-                self.load+=sum(math.pi*r*r/5 for r in b.radii)
-                self.balls.remove(b)
         if x>=d.x+d.width:
             if self.route:
-                if self.load:
-                    self.scatter(min(self.width()-1,x+1),y+1,self.load,1.3)
+                self.sweep_blade(d,x,y,1)
                 self.parked=True
                 self.blade[0]=d.x+d.width
             elif x>self.width()+115:
                 self.blade=None
-            self.load=0
         elif x>=d.x:
-            i=d.index(x)
-            self.load+=d.snow[i]
-            d.snow[i]=0
+            self.sweep_blade(d,x,y,1)
         if self.blade and not self.parked:
             self.blade[0]+=5
             self.offset=self.blade[0]-d.x
@@ -738,11 +752,6 @@ class Scene(QWidget):
             if self.facing<0:
                 p.translate(2*x,0)
                 p.scale(-1,1)
-            if self.load:
-                p.setBrush(color)
-                p.setPen(Qt.NoPen)
-                r=min(50,math.sqrt(self.load*4))
-                p.drawChord(QRectF(x-8,y-r,2*r,2*r),0,180*16)
             p.drawPixmap(QRectF(x-108,y-58,116,58),self.truck,QRectF(self.truck.rect()))
             p.restore()
         p.end()
@@ -834,6 +843,25 @@ def test(scene,fixture):
     assert scene.route==9
     scene.grab()
     scene.input.grab()
+    scene.reset()
+    track=Ridge(0,200,680,100)
+    scene.edges[1]=track
+    for direction in (1,-1):
+        track.snow=[8.]*136
+        scene.send(1,150 if direction>0 else 530)
+        scene.drive(True)
+        scene.facing=direction
+        scene.keys={Qt.Key_Right if direction>0 else Qt.Key_Left}
+        for _ in range(45):
+            scene.steer()
+        before=track.snow[:]
+        i=track.index(scene.blade[0])
+        assert all(before[i+direction*j]>8 for j in range(1,6))
+        assert abs(sum(before)-1088)<.001 and max(before)<=47
+        scene.drive(False)
+        assert before==track.snow
+        scene.push()
+        assert max(track.snow)<=47
     Path('passed.txt').write_text('Penguin slide, dodge, throw, double-click, edge stops, automatic mode, native window, plow, snow transfer, rolling, stacking, impact and drawing passed')
 
 

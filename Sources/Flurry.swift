@@ -28,6 +28,8 @@ struct ThrowMotion {
 final class Ridge {
     var rect:CGRect
     var h:[F] = []
+    // Any snow compacted against a full ledge belongs to that edge, never the truck.
+    var edgeMass:[Int:F]=[:]
     init(_ frame:CGRect){rect=frame; resize()}
     var radius:F {rect.height<=1 ? 0 : min(20,rect.height/2)}
     func surface(_ x:F)->F {
@@ -77,7 +79,7 @@ final class Weather:NSView {
             window?.resignKey()
             face=1
             if pt.x < -5 || pt.x>width+108 || pt.y<=0 || pt.y>=height+58 {
-                plow = -100;packed=0;crumbs=[];route=0
+                plow = -100;crumbs=[];route=0
             } else {
                 let x=max(0,min(width-1,pt.x))
                 let id=order.first { id in
@@ -110,16 +112,7 @@ final class Weather:NSView {
             guard let d=ridges[id],p.x>=d.rect.minX,p.x<d.rect.maxX,abs(p.y-d.rect.minY)<=12 else{continue}
             route=id;plow=p.x-d.rect.minX
             let i=Int(plow/5)
-            let j=i+Int(dx)
-            let mass=d.h[i]+crush()
-            d.h[i]=0
-            if j>=0 && F(j)*5<d.rect.width {
-                let n=max(0,min(mass,42-d.h[j]))
-                d.h[j]+=n;packed+=mass-n
-            } else {
-                if id != 0 {spill(mass+packed,from:d,left:dx<0)}
-                packed=0
-            }
+            sweepBlade(d,i,Int(dx),crush())
             break
         }
         crumbs=crumbs.compactMap{f in
@@ -237,7 +230,6 @@ final class Weather:NSView {
         }
         return amount
     }
-    var packed:F=0
     var parked=false
     struct Clump {
         var x:F,y:F,vx:F,vy:F,mass:F
@@ -307,10 +299,7 @@ final class Weather:NSView {
             airborne=CGPoint(x:position.x,y:position.y+descent)
             return
         }
-        let retained=packed
-        packed=0
         dispatch(id,at:position.x)
-        if let d=ridges[id] {d.h[min(Int(plow/5),d.h.count-1)]+=retained}
     }
     var route=0
     var grab:CGPoint?
@@ -324,10 +313,7 @@ final class Weather:NSView {
         return CGRect(x:d.rect.minX+plow-108,y:d.rect.minY-58,width:116,height:58)
     }
     func dispatch(_ id:Int,at x:F?=nil){
-        if packed>0,let previous=ridges[route] {
-            previous.h[min(previous.h.count-1,max(0,Int(plow/5)+1))]+=packed
-        }
-        packed=0;parked=false;route=id;plow = id==0 ? -30:-5;grab=nil;crumbs=[]
+        parked=false;route=id;plow = id==0 ? -30:-5;grab=nil;crumbs=[]
         airborne=nil;firstPass=false
         if let x,let d=ridges[id] {
             plow=max(0,min(d.rect.width,x-d.rect.minX))
@@ -417,6 +403,38 @@ final class Weather:NSView {
         }
         return load
     }
+    // Use the same tapered ridge in both driving modes and mirror it for reverse.
+    func sweepBlade(_ d:Ridge,_ i:Int,_ dir:Int,_ extra:F) {
+        guard d.h.indices.contains(i) else{return}
+        var mass=d.h[i]+extra
+        d.h[i]=0
+        let last=Int(ceil(d.rect.width/5))-1
+        let distance=dir>0 ? last-i:i
+        if distance<=0 {
+            if dir>0 && i<d.h.count-1 {
+                for j in (i+1)..<d.h.count {mass+=d.h[j];d.h[j]=0}
+            }
+            if route != 0 {
+                mass+=d.edgeMass.removeValue(forKey:dir) ?? 0
+                spill(mass,from:d,left:dir<0)
+                if driver==nil {parked=true;plow=d.rect.width;crumbs=[]}
+            }
+            return
+        }
+        for step in 1...distance {
+            if mass<=0 {break}
+            let j=i+dir*step
+            let cap=max(22,47-F(step)*1.6)
+            let moved=min(mass,max(0,cap-d.h[j]))
+            d.h[j]+=moved;mass-=moved
+        }
+        if route != 0 && mass>0 {d.edgeMass[dir,default:0]+=mass}
+        for step in 1..<min(30,distance) {
+            let j=i+dir*step
+            let delta=max(0,(d.h[j]-d.h[j+dir]-3)*0.5)
+            d.h[j]-=delta;d.h[j+dir]+=delta
+        }
+    }
     func push(){
         if driver != nil {steer();return}
         guard plow >= -40,grab==nil else{return}
@@ -432,26 +450,9 @@ final class Weather:NSView {
         let crushed:F = plow>=0 ? crush():0
         let i=Int(floor(plow/5))
         if route != 0 && plow>=d.rect.width {
-            var load=crushed+packed;packed=0
-            for j in min(i,d.h.count)..<d.h.count {load+=d.h[j];d.h[j]=0}
-            spill(load,from:d)
-            plow=d.rect.width;parked=true;crumbs=[]
-            return
-        }
-        if d.h.indices.contains(i) {
-            var load=d.h[i]+crushed;d.h[i]=0
-            // Move the wedge one sample forward, spilling excess at the screen edge.
-            for j in (i+1)..<d.h.count {
-                if load<=0 {break}
-                let cap=max(22,47-F(j-i)*1.6)
-                let moved=min(load,max(0,cap-d.h[j]))
-                d.h[j]+=moved;load-=moved
-            }
-            if route != 0 {packed+=load}
-            for j in (i+1)..<max(i+1,min(i+30,d.h.count-1)) {
-                let delta=max(0,(d.h[j]-d.h[j+1]-3)*0.5)
-                d.h[j]-=delta;d.h[j+1]+=delta
-            }
+            sweepBlade(d,min(i,d.h.count-1),1,crushed)
+        } else {
+            sweepBlade(d,i,1,crushed)
         }
         if plow>d.rect.width+120 {route=0;plow = -100;crumbs=[]}
     }
@@ -463,7 +464,7 @@ final class Weather:NSView {
         if driver != nil {drive(false)}
         birds=[];heldBird=nil
         ridges = [0:Ridge(CGRect(x:0,y:height,width:width,height:1))]
-        airborne=nil;firstPass=false;packed=0;parked=false;falling=[];route=0;grab=nil;order=[0]; flakes=[]; crumbs=[]; plow = -100
+        airborne=nil;firstPass=false;parked=false;falling=[];route=0;grab=nil;order=[0]; flakes=[]; crumbs=[]; plow = -100
     }
     func resizeSnow(_ d:Ridge,to rect:CGRect,id:Int){
         let old=d.rect, snow=d.h, prior=Ridge(d.rect)
@@ -1199,6 +1200,30 @@ final class Controller:NSObject,NSApplicationDelegate {
             v.keys=[123];v.steer();precondition(v.driver==CGPoint(x:317,y:360))
             v.drive(false);precondition(v.driver==nil && v.route==9)
             print("Manual drag, horizontal-only driving and slide image passed")
+            let track=Ridge(CGRect(x:0,y:200,width:680,height:100))
+            v.ridges=[8:track,0:ground];v.order=[8,0]
+            for dir in [1,-1] {
+                track.h=Array(repeating:8,count:track.h.count)
+                let total=track.h.reduce(0,+)
+                v.dispatch(8,at:dir>0 ? 150:530)
+                v.drive(true);v.face=F(dir);v.keys=[dir>0 ? 124:123]
+                for _ in 0..<45 {v.steer()}
+                let before=track.h
+                let pos=Int(v.plow/5)
+                precondition((1...5).allSatisfy{before[pos+dir*$0]>8})
+                precondition(abs(before.reduce(0,+)-total)<0.001 && before.max()!<=47)
+                v.drive(false);precondition(track.h==before)
+                v.push();precondition(track.h.max()!<=47)
+            }
+            track.h=Array(repeating:20,count:track.h.count)
+            v.dispatch(8,at:150);v.drive(true);v.keys=[124]
+            for _ in 0..<92 {v.steer()}
+            let compressed=track.h
+            precondition((track.edgeMass[1] ?? 0)>0)
+            v.drive(false);precondition(track.h==compressed)
+            for _ in 0..<20 {v.push()}
+            precondition(v.parked && track.edgeMass.isEmpty)
+            print("Bidirectional drifts, full ledge and seamless automatic handoff passed")
             print("Penguins, dodge, manual truck, edge stops and automatic mode passed")
             print("Throw, window and floor bounce, snow impact passed")
             print("Gravity, window tracking, growth and removal passed")
