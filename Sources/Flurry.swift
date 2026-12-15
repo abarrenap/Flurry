@@ -69,13 +69,14 @@ final class Weather:NSView {
             let r=truckRect
             guard !r.isNull else{return}
             driver=CGPoint(x:max(108,min(width-8,r.minX+108)),y:max(58,min(height,r.maxY)))
-            face=1;parked=false;grab=nil;airborne=nil
+            face=1;parked=false;grab=nil;descent=0
+            if airborne != nil {airborne=driver}
             NSApp.activate(ignoringOtherApps:true)
             window?.makeKeyAndOrderFront(nil)
             window?.makeFirstResponder(self)
         } else if var pt=driver {
             if face<0 {pt.x+=100}
-            driver=nil;keys.removeAll()
+            driver=nil;airborne=nil;keys.removeAll()
             window?.resignKey()
             face=1
             if pt.x < -5 || pt.x>width+108 || pt.y<=0 || pt.y>=height+58 {
@@ -101,20 +102,23 @@ final class Weather:NSView {
     }
     override func keyUp(with event:NSEvent){keys.remove(event.keyCode)}
     func steer(){
-        guard var p=driver else{return}
+        guard var p=driver,grab==nil else{return}
+        if let position=airborne {fallTruck(position);return}
+        if route != 0 && ridges[route] == nil {
+            startManualFall(p);return
+        }
         let dx:F=(keys.contains(124) ? 1:0)-(keys.contains(123) ? 1:0)
-        guard dx != 0,grab==nil else{return}
+        guard dx != 0 else{return}
         if dx != 0 && dx != face {face=dx;p.x+=100*dx}
         p.x+=5*dx
         p.x=max(face>0 ? 108:8,min(width-(face>0 ? 8:108),p.x))
         driver=p
-        for id in order {
-            guard let d=ridges[id],p.x>=d.rect.minX,p.x<d.rect.maxX,abs(p.y-d.rect.minY)<=12 else{continue}
-            route=id;plow=p.x-d.rect.minX
-            let i=Int(plow/5)
-            sweepBlade(d,i,Int(dx),crush())
-            break
+        guard let d=ridges[route] else{return}
+        if route != 0 && (p.x<d.rect.minX || p.x>=d.rect.maxX) {
+            startManualFall(p);return
         }
+        plow=p.x-d.rect.minX
+        sweepBlade(d,Int(plow/5),Int(dx),crush())
         crumbs=crumbs.compactMap{f in
             var a=f;a.x+=a.vx;a.y+=a.vy;a.vy+=1.2
             return a.y<p.y ? a:nil
@@ -286,6 +290,10 @@ final class Weather:NSView {
         airborne=CGPoint(x:min(width,max(0,bladeX)),y:ridge.rect.minY)
         descent=0;parked=false;crumbs=[]
     }
+    func startManualFall(_ point:CGPoint){
+        airborne=point;descent=0;crumbs=[];parked=false
+        fallTruck(point)
+    }
     func fallTruck(_ position:CGPoint){
         descent=min(32,descent+1.6)
         var landing=height
@@ -297,9 +305,11 @@ final class Weather:NSView {
         }
         if position.y+descent<landing {
             airborne=CGPoint(x:position.x,y:position.y+descent)
+            if driver != nil {driver=airborne}
             return
         }
         dispatch(id,at:position.x)
+        if driver != nil {driver=CGPoint(x:position.x,y:landing)}
     }
     var route=0
     var grab:CGPoint?
@@ -314,7 +324,7 @@ final class Weather:NSView {
     }
     func dispatch(_ id:Int,at x:F?=nil){
         parked=false;route=id;plow = id==0 ? -30:-5;grab=nil;crumbs=[]
-        airborne=nil;firstPass=false
+        airborne=nil;descent=0;firstPass=false
         if let x,let d=ridges[id] {
             plow=max(0,min(d.rect.width,x-d.rect.minX))
             firstPass=true
@@ -501,6 +511,12 @@ final class Weather:NSView {
             let rect=frame.offsetBy(dx:-origin.x,dy:-origin.y)
             guard bounds.intersects(rect) else {continue}
             if let d=ridges[id] {
+                if route==id,airborne==nil,grab==nil,var point=driver {
+                    if rect.width==d.rect.width {point.x+=rect.minX-d.rect.minX}
+                    point.y=rect.minY
+                    driver=point
+                    if point.x<rect.minX || point.x>rect.maxX {startManualFall(point)}
+                }
                 let dx=rect.minX-d.rect.minX
                 if rect.width != d.rect.width && rect.minX<d.rect.maxX && rect.maxX>d.rect.minX {
                     resizeSnow(d,to:rect,id:id)
@@ -1190,7 +1206,7 @@ final class Controller:NSObject,NSApplicationDelegate {
             precondition(v.truckRect.minX==0)
             let second=Ridge(CGRect(x:150,y:360,width:400,height:100))
             v.ridges[9]=second;v.order=[8,9,0]
-            precondition(v.takeTruck(CGPoint(x:50,y:180)))
+            precondition(v.takeTruck(CGPoint(x:v.truckRect.midX,y:v.truckRect.midY)))
             v.releaseTruck(CGPoint(x:322,y:375))
             precondition(v.driver==CGPoint(x:322,y:360))
             for key:UInt16 in [125,126] {
@@ -1200,6 +1216,28 @@ final class Controller:NSObject,NSApplicationDelegate {
             v.keys=[123];v.steer();precondition(v.driver==CGPoint(x:317,y:360))
             v.drive(false);precondition(v.driver==nil && v.route==9)
             print("Manual drag, horizontal-only driving and slide image passed")
+            let upper=Ridge(CGRect(x:210,y:145,width:230,height:90))
+            let middle=Ridge(CGRect(x:150,y:270,width:390,height:90))
+            v.ridges=[8:upper,9:middle,0:ground];v.order=[8,9,0]
+            for dir in [1,-1] {
+                v.dispatch(8,at:dir>0 ? 438:212);v.drive(true)
+                v.face=F(dir);v.keys=[dir>0 ? 124:123];v.push()
+                precondition(v.airborne != nil && v.driver!.y>145)
+                for _ in 0..<50 where v.airborne != nil {v.push()}
+                precondition(v.route==9 && v.driver?.y==270 && v.face==F(dir))
+                let x=v.driver!.x
+                v.push();precondition(v.driver!.x==x+5*F(dir))
+                for _ in 0..<30 where v.airborne==nil {v.push()}
+                precondition(v.airborne != nil)
+                v.keys.removeAll()
+                let fallingX=v.driver!.x
+                for _ in 0..<Int(v.height/30)+40 {v.push()}
+                precondition(v.route==0 && v.driver==CGPoint(x:fallingX,y:v.height))
+                v.keys=[dir>0 ? 124:123];v.push()
+                precondition(v.driver!.x==fallingX+5*F(dir))
+                v.drive(false)
+            }
+            print("Manual falls both ways, held arrows, released arrows and ground control passed")
             let track=Ridge(CGRect(x:0,y:200,width:680,height:100))
             v.ridges=[8:track,0:ground];v.order=[8,0]
             for dir in [1,-1] {

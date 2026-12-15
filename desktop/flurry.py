@@ -206,13 +206,18 @@ class Scene(QWidget):
                 d.x,d.y,d.height = x,y,h
             edges[key]=d
         edges[0]=self.edges[0]
-        if not self.manual and self.blade and self.route in self.edges and self.drag!='truck':
-            old=self.edges[self.route]
+        if self.blade and self.route in self.edges and self.drag!='truck':
             if self.route in edges:
                 d=edges[self.route]
+                if self.manual and self.offset>d.width:
+                    self.route=-1
+                    self.fall=0
+                    self.edges=edges
+                    return
                 self.blade=[d.x+(d.width if self.parked else self.offset),d.y]
             else:
                 self.route=-1
+                self.fall=0
                 self.parked=False
         self.edges=edges
 
@@ -253,6 +258,8 @@ class Scene(QWidget):
             self.parked=False
             self.blade[0]=max(108,min(self.width()-8,self.blade[0]))
             self.blade[1]=max(58,min(self.height(),self.blade[1]))
+            if self.route in self.edges:
+                self.offset=self.blade[0]-self.edges[self.route].x
             self.drag=None
             self.input.setWindowFlag(Qt.WindowDoesNotAcceptFocus,False)
             self.input.show()
@@ -265,12 +272,21 @@ class Scene(QWidget):
                 if self.facing<0:
                     self.blade[0]+=100
                     self.facing=1
-                self.route=-1
+                d=self.edges.get(self.route)
+                if d and d.x<=self.blade[0]<d.x+d.width:
+                    self.offset=self.blade[0]-d.x
+                else:
+                    self.route=-1
                 self.fall=0
 
     def steer(self):
         dx=int(Qt.Key_Right in self.keys)-int(Qt.Key_Left in self.keys)
-        if not dx or self.drag=="truck":
+        if self.drag=="truck":
+            return
+        if self.route not in self.edges:
+            self.fall_truck()
+            return
+        if not dx:
             return
         if dx and dx!=self.facing:
             self.blade[0]+=100*dx
@@ -279,10 +295,14 @@ class Scene(QWidget):
         left=108 if self.facing>0 else 8
         self.blade[0]=max(left,min(self.width()-116+left,self.blade[0]))
         x,y=self.blade
-        for d in self.edges.values():
-            if abs(y-d.y)<=12 and d.x<=x<d.x+d.width:
-                self.sweep_blade(d,x,y,dx)
-                break
+        d=self.edges[self.route]
+        self.offset=x-d.x
+        if self.route and not d.x<=x<d.x+d.width:
+            self.route=-1
+            self.fall=0
+            self.fall_truck()
+            return
+        self.sweep_blade(d,x,y,dx)
 
     def sweep_blade(self,d,x,y,dx):
         i=d.index(x)
@@ -376,6 +396,21 @@ class Scene(QWidget):
                     if b.y<=40:
                         b.vy=abs(b.vy)*.4
 
+    def fall_truck(self):
+        x,y=self.blade
+        self.fall=min(32,self.fall+1.6)
+        line,key=min(((d.y,k) for k,d in self.edges.items()
+                      if k and y<d.y<self.height() and d.x<=x<d.x+d.width),
+                     default=(self.height(),0))
+        if y+self.fall<line:
+            self.blade[1]+=self.fall
+            return
+        self.blade[1]=line
+        self.route=key
+        self.offset=x-self.edges[key].x
+        self.fall=0
+        self.parked=False
+
     def push(self):
         if self.manual:
             self.steer()
@@ -384,12 +419,7 @@ class Scene(QWidget):
             return
         x,y=self.blade
         if self.route not in self.edges:
-            self.fall=min(32,self.fall+1.6)
-            line,key=self.below(min(self.width()-1,x),y,y+self.fall)
-            if key is not None:
-                self.send(key,x)
-            else:
-                self.blade[1]+=self.fall
+            self.fall_truck()
             return
         d=self.edges[self.route]
         if x>=d.x+d.width:
@@ -484,6 +514,7 @@ class Scene(QWidget):
                 return
             if self.manual:
                 self.route=self.target(p)
+                self.fall=0
                 d=self.edges[self.route]
                 left=108 if self.facing>0 else 8
                 self.blade=[max(left,min(self.width()-116+left,p.x())),d.y]
@@ -822,7 +853,7 @@ def test(scene,fixture):
     assert scene.blade[0]==235 and scene.edges[8].snow[37]==0
     scene.keys.clear()
     scene.keys.add(Qt.Key_Left)
-    for _ in range(60):
+    for _ in range(80+scene.height()//30):
         if scene.manual:
             scene.steer()
     assert scene.manual and scene.truck_box().left()==0
@@ -843,6 +874,36 @@ def test(scene,fixture):
     assert scene.route==9
     scene.grab()
     scene.input.grab()
+    scene.reset()
+    scene.edges[8]=Ridge(210,145,230,90)
+    scene.edges[9]=Ridge(150,270,390,90)
+    for direction,key in [(1,Qt.Key_Right),(-1,Qt.Key_Left)]:
+        scene.send(8,438 if direction>0 else 212)
+        scene.drive(True)
+        scene.facing=direction
+        scene.keys={key}
+        scene.push()
+        assert scene.route==-1 and scene.blade[1]>145
+        for _ in range(50):
+            if scene.route==-1:
+                scene.push()
+        assert scene.manual and scene.route==9 and scene.blade[1]==270
+        x=scene.blade[0]
+        scene.push()
+        assert scene.blade[0]==x+direction*5
+        for _ in range(30):
+            if scene.route==9:
+                scene.push()
+        assert scene.route==-1
+        scene.keys.clear()
+        x=scene.blade[0]
+        for _ in range(scene.height()//30+40):
+            scene.push()
+        assert scene.manual and scene.route==0 and scene.blade==[x,scene.height()]
+        scene.keys={key}
+        scene.push()
+        assert scene.blade[0]==x+direction*5
+        scene.drive(False)
     scene.reset()
     track=Ridge(0,200,680,100)
     scene.edges[1]=track
