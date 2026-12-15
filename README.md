@@ -44,7 +44,7 @@ Run `python desktop/flurry.py --test` in a graphical session for a short desktop
 
 Up to three penguins arrive per screen. They waddle along ledges, slide on snow and jump to dodge the truck. Grab a penguin and flick it to throw it. Toggle **Penguins** in the menu to hide them.
 
-Double-click the snowplow to drive it. A cyan outline shows manual mode. Use the four arrow keys to move, including up and down between windows. The truck stops at screen edges. Double-click it again or press Esc to resume automatic clearing. If it is in the air, it drops to the next ledge.
+Double-click the snowplow to drive it. Use Left and Right to drive. Drag the truck with the mouse to move between windows while keeping manual control. The truck stops at screen edges. Double-click it again or press Esc to resume automatic clearing. If it is in the air, it drops to the next ledge.
 
 ## Build on macOS
 

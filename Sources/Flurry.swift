@@ -46,7 +46,7 @@ final class Penguin {
     init(_ x:F,_ y:F,_ id:Int,_ left:F){
         self.x=x;self.y=y;support=id;offset=x-left;face=Bool.random() ? 1:-1
     }
-    var box:CGRect {CGRect(x:x-22,y:y-(slide>0 ? 26:41),width:44,height:slide>0 ? 28:43)}
+    var box:CGRect {slide>0 ? CGRect(x:x-25,y:y-27,width:50,height:29):CGRect(x:x-22,y:y-41,width:44,height:43)}
 }
 final class Overlay:NSWindow {
     override var canBecomeKey:Bool {(contentView as? Weather)?.driver != nil}
@@ -56,6 +56,7 @@ final class Overlay:NSWindow {
     }
 }
 final class Weather:NSView {
+    let glide=NSImage(named:"Glide")
     let penguin=NSImage(named:"Penguin")
     var birds:[Penguin]=[],heldBird:Penguin?,nextBird=0
     var driver:CGPoint?,keys=Set<UInt16>(),face:F=1,grabStart=CGPoint.zero
@@ -91,7 +92,7 @@ final class Weather:NSView {
     override func keyDown(with event:NSEvent){
         guard driver != nil else{return}
         if event.keyCode==53 {drive(false)}
-        else if (123...126).contains(event.keyCode) {
+        else if (123...124).contains(event.keyCode) {
             keys.insert(event.keyCode)
             if !event.isARepeat {steer()}
         }
@@ -100,16 +101,13 @@ final class Weather:NSView {
     func steer(){
         guard var p=driver else{return}
         let dx:F=(keys.contains(124) ? 1:0)-(keys.contains(123) ? 1:0)
-        let dy:F=(keys.contains(125) ? 1:0)-(keys.contains(126) ? 1:0)
-        if dx==0 && dy==0 {return}
+        guard dx != 0,grab==nil else{return}
         if dx != 0 && dx != face {face=dx;p.x+=100*dx}
-        p.x+=5*dx;p.y+=5*dy;driver=p
+        p.x+=5*dx
         p.x=max(face>0 ? 108:8,min(width-(face>0 ? 8:108),p.x))
-        p.y=max(58,min(height,p.y));driver=p
-        guard dx != 0 else{return}
+        driver=p
         for id in order {
             guard let d=ridges[id],p.x>=d.rect.minX,p.x<d.rect.maxX,abs(p.y-d.rect.minY)<=12 else{continue}
-            if dy==0 {p.y=d.rect.minY;driver=p}
             route=id;plow=p.x-d.rect.minX
             let i=Int(plow/5)
             let j=i+Int(dx)
@@ -155,8 +153,9 @@ final class Weather:NSView {
                 b.slide=depth>0.3 ? max(0,b.slide-1):0
                 if depth>1 && b.slide==0 && rand(0,1)<0.018 {b.slide=Int.random(in:30...65)}
                 if (b.x<=lo && b.face<0) || (b.x>=hi && b.face>0) {b.face *= -1;b.slide=0}
-                b.x+=b.face*(b.slide>0 ? 4:1.05);b.offset=b.x-d.rect.minX
-                b.y=d.surface(b.x)-min(20,depth)
+                b.x+=b.face*(1.05+2.95*min(1,F(b.slide)/10));b.offset=b.x-d.rect.minX
+                let target=d.surface(b.x)-min(20,depth)
+                if b.slide>0 && abs(target-b.y)<12 {b.y+=(target-b.y)*0.32} else {b.y=target}
                 if b.cool==0 && !truckRect.isNull && truckRect.insetBy(dx:-54,dy:-26).contains(CGPoint(x:b.x,y:b.y-10)){
                     b.support=nil;b.slide=0;b.cool=40;b.vx = -face*6;b.vy = -15
                 }
@@ -184,7 +183,15 @@ final class Weather:NSView {
             let beat=sin(F(tick)*0.52+b.offset*0.025)
             c.translateBy(x:b.x,y:b.y);c.scaleBy(x:b.face,y:1)
             if b.slide>0 {
-                c.translateBy(x:0,y:-11);c.rotate(by:1.43);c.scaleBy(x:0.63,y:1.15);c.translateBy(x:0,y:20)
+                c.setFillColor(NSColor(calibratedRed:0.91,green:0.98,blue:1,alpha:0.78).cgColor)
+                for i in 0..<4 {
+                    let t=(F(tick)*0.085+F(i)*0.25).truncatingRemainder(dividingBy:1)
+                    let r=1.5-t
+                    c.fillEllipse(in:CGRect(x:-13-t*17-r,y:-2-5*sin(.pi*t)-r,width:2*r,height:2*r))
+                }
+                glide?.draw(in:CGRect(x:-25,y:-26,width:50,height:28),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+                c.restoreGState()
+                continue
             } else if b.support != nil {
                 c.translateBy(x:0,y:-abs(beat)*2);c.rotate(by:beat*0.12)
             } else {c.rotate(by:max(-0.6,min(0.6,b.vy*0.026)))}
@@ -308,7 +315,7 @@ final class Weather:NSView {
     var route=0
     var grab:CGPoint?
     var truckRect:CGRect {
-        if let p=driver {return CGRect(x:p.x-(face>0 ? 108:8),y:p.y-58,width:116,height:58)}
+        if grab==nil,let p=driver {return CGRect(x:p.x-(face>0 ? 108:8),y:p.y-58,width:116,height:58)}
         if let g=grab {
             return CGRect(x:cursor.x-g.x,y:cursor.y-g.y,width:116,height:58)
         }
@@ -337,13 +344,19 @@ final class Weather:NSView {
     func takeTruck(_ p:CGPoint)->Bool {
         let r=truckRect
         guard r.insetBy(dx:-5,dy:-3).contains(p) else{return false}
-        grabStart=p;truckMoved=false
+        keys.removeAll();grabStart=p;truckMoved=false
         grab=CGPoint(x:p.x-r.minX,y:p.y-r.minY)
         cursor=p;crumbs=[]
         return true
     }
     func releaseTruck(_ p:CGPoint){
+        let manual=driver != nil
         dispatch(destination(p),at:p.x)
+        if manual,let d=ridges[route] {
+            let left:F=face>0 ? 108:8
+            driver=CGPoint(x:max(left,min(width-116+left,p.x)),y:d.rect.minY)
+            window?.makeKeyAndOrderFront(nil);window?.makeFirstResponder(self)
+        }
         window?.ignoresMouseEvents=true
     }
     override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
@@ -351,7 +364,7 @@ final class Weather:NSView {
         let p=localMouse
         if truckRect.insetBy(dx:-5,dy:-3).contains(p) {
             if event.clickCount==2 {drive(driver==nil)}
-            else if driver != nil {NSApp.activate(ignoringOtherApps:true);window?.makeKeyAndOrderFront(nil);window?.makeFirstResponder(self)}
+            else if driver != nil {_=takeTruck(p);NSApp.activate(ignoringOtherApps:true);window?.makeKeyAndOrderFront(nil);window?.makeFirstResponder(self)}
             else {_=takeTruck(p)}
             return
         }
@@ -653,11 +666,9 @@ final class Weather:NSView {
             if grab != nil,let target=ridges[destination(cursor)] {
                 c.setStrokeColor(NSColor.systemCyan.cgColor);c.setLineWidth(3)
                 c.move(to:CGPoint(x:cursor.x,y:target.rect.minY-2))
-                c.addLine(to:CGPoint(x:target.rect.maxX,y:target.rect.minY-2));c.strokePath()
+                c.addLine(to:CGPoint(x:face>0 ? target.rect.maxX:target.rect.minX,y:target.rect.minY-2));c.strokePath()
             }
             if driver != nil {
-                c.setStrokeColor(NSColor.systemCyan.cgColor);c.setLineWidth(2)
-                c.stroke(CGPath(roundedRect:truckRect,cornerWidth:8,cornerHeight:8,transform:nil).boundingBox)
                 if face<0 {c.translateBy(x:truckRect.midX*2,y:0);c.scaleBy(x:-1,y:1)}
             }
             if !truckRect.isNull {truck.draw(in:truckRect,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)}
@@ -1165,7 +1176,7 @@ final class Controller:NSObject,NSApplicationDelegate {
             ice.h=Array(repeating:7,count:ice.h.count)
             v.ridges[8]=ice;v.order=[8,0]
             let bird=Penguin(250,193,8,50);bird.face=1;bird.slide=30;v.birds=[bird]
-            v.waddle();precondition(bird.x==254)
+            v.waddle();precondition(bird.x==254 && v.glide?.isValid==true);v.display()
             v.dispatch(8,at:230);v.waddle();precondition(bird.vy<0 && bird.support==nil)
             v.drive(true)
             let right=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:v.window!.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:124)!
@@ -1176,11 +1187,18 @@ final class Controller:NSObject,NSApplicationDelegate {
             v.keys=[123]
             for _ in 0..<Int(v.width/5)+2 {v.steer()}
             precondition(v.truckRect.minX==0)
-            v.keys=[126]
-            for _ in 0..<60 {v.steer()}
-            precondition(v.truckRect.minY==0)
-            v.drive(false);precondition(v.driver==nil && v.airborne != nil)
-            v.push();precondition(v.truckRect.maxY>58)
+            let second=Ridge(CGRect(x:150,y:360,width:400,height:100))
+            v.ridges[9]=second;v.order=[8,9,0]
+            precondition(v.takeTruck(CGPoint(x:50,y:180)))
+            v.releaseTruck(CGPoint(x:322,y:375))
+            precondition(v.driver==CGPoint(x:322,y:360))
+            for key:UInt16 in [125,126] {
+                v.keyDown(with:NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:v.window!.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:key)!)
+                precondition(v.driver==CGPoint(x:322,y:360) && v.keys.isEmpty)
+            }
+            v.keys=[123];v.steer();precondition(v.driver==CGPoint(x:317,y:360))
+            v.drive(false);precondition(v.driver==nil && v.route==9)
+            print("Manual drag, horizontal-only driving and slide image passed")
             print("Penguins, dodge, manual truck, edge stops and automatic mode passed")
             print("Throw, window and floor bounce, snow impact passed")
             print("Gravity, window tracking, growth and removal passed")
