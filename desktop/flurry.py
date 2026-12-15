@@ -249,6 +249,8 @@ class Scene(QWidget):
         self.keys.clear()
         if enabled:
             self.parked=False
+            self.blade[0]=max(108,min(self.width()-8,self.blade[0]))
+            self.blade[1]=max(58,min(self.height(),self.blade[1]))
             self.drag=None
             self.input.setWindowFlag(Qt.WindowDoesNotAcceptFocus,False)
             self.input.show()
@@ -258,6 +260,9 @@ class Scene(QWidget):
         else:
             self.input.setWindowFlag(Qt.WindowDoesNotAcceptFocus,True)
             if self.blade:
+                if self.facing<0:
+                    self.blade[0]+=100
+                    self.facing=1
                 self.route=-1
                 self.fall=0
 
@@ -271,12 +276,10 @@ class Scene(QWidget):
             self.facing=dx
         self.blade[0]+=dx*5
         self.blade[1]+=dy*5
+        left=108 if self.facing>0 else 8
+        self.blade[0]=max(left,min(self.width()-116+left,self.blade[0]))
+        self.blade[1]=max(58,min(self.height(),self.blade[1]))
         x,y=self.blade
-        if not self.truck_box().intersects(QRectF(self.rect())):
-            self.blade=None
-            self.load=0
-            self.drive(False)
-            return
         if dx:
             for d in self.edges.values():
                 if abs(y-d.y)<=12 and d.x<=x<d.x+d.width:
@@ -789,19 +792,32 @@ def test(scene,fixture):
     scene.move_object(QPointF(400,130))
     scene.release(QPointF(400,130))
     assert bird.vx>0
-    scene.drive(True)
-    scene.keys.add(Qt.Key_Right)
-    scene.steer()
+    from PySide6.QtGui import QMouseEvent, QKeyEvent
+    from PySide6.QtCore import QEvent
+    def double_click():
+        point=scene.truck_box().center()
+        scene.input.mouseDoubleClickEvent(QMouseEvent(QEvent.MouseButtonDblClick,point,point,Qt.LeftButton,Qt.LeftButton,Qt.NoModifier))
+    double_click()
+    assert scene.manual
+    scene.input.keyPressEvent(QKeyEvent(QEvent.KeyPress,Qt.Key_Right,Qt.NoModifier))
     assert scene.blade[0]==235 and scene.edges[8].snow[37]==0
     scene.keys.clear()
     scene.keys.add(Qt.Key_Left)
     for _ in range(60):
         if scene.manual:
             scene.steer()
-    assert not scene.manual and scene.blade is None
+    assert scene.manual and scene.truck_box().left()==0
+    scene.keys={Qt.Key_Up}
+    for _ in range(60):
+        scene.steer()
+    assert scene.truck_box().top()==0
+    double_click()
+    assert not scene.manual and scene.blade
+    scene.push()
+    assert scene.blade[1]>58
     scene.grab()
     scene.input.grab()
-    Path('passed.txt').write_text('Native window, plow, snow transfer, rolling, stacking, impact and drawing passed')
+    Path('passed.txt').write_text('Penguin slide, dodge, throw, double-click, edge stops, automatic mode, native window, plow, snow transfer, rolling, stacking, impact and drawing passed')
 
 
 def main():
