@@ -63,6 +63,22 @@ class Ball:
         return self.y-1.8*sum(self.radii)
 
 
+@dataclass(eq=False)
+class Penguin:
+    x: float
+    y: float
+    support: int
+    offset: float
+    face: int
+    vx: float=0
+    vy: float=0
+    slide: int=0
+    cool: int=0
+
+    def box(self):
+        return QRectF(self.x-22,self.y-(26 if self.slide else 41),44,42 if not self.slide else 28)
+
+
 class Input(QWidget):
     """Only snow and movable objects intercept clicks. Empty masks are hidden."""
     def __init__(self, scene):
@@ -78,11 +94,31 @@ class Input(QWidget):
         p.fillRect(self.rect(), QColor(0,0,0,1))
         p.end()
 
+    def keyPressEvent(self,e):
+        if self.scene.manual:
+            if e.key()==Qt.Key_Escape:
+                self.scene.drive(False)
+            elif e.key() in (Qt.Key_Left,Qt.Key_Right,Qt.Key_Up,Qt.Key_Down):
+                self.scene.keys.add(e.key())
+                if not e.isAutoRepeat():
+                    self.scene.steer()
+
+    def keyReleaseEvent(self,e):
+        if not e.isAutoRepeat():
+            self.scene.keys.discard(e.key())
+
+    def focusOutEvent(self,e):
+        self.scene.keys.clear()
+        super().focusOutEvent(e)
+
     def mousePressEvent(self, e):
         if e.button()==Qt.LeftButton:
             self.scene.press(e.position())
 
     def mouseDoubleClickEvent(self, e):
+        if self.scene.blade and self.scene.truck_box().contains(e.position()):
+            self.scene.drive(not self.scene.manual)
+            return
         b = self.scene.ball_at(e.position())
         if b:
             self.scene.balls.remove(b)
@@ -105,6 +141,11 @@ class Scene(QWidget):
         self.config = config
         self.input = Input(self)
         self.truck = QPixmap(str(ROOT/'Plow.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Plow.png'))
+        self.penguin=QPixmap(str(ROOT/'Penguin.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Penguin.png'))
+        self.birds=[]
+        self.next_bird=0
+        self.keys=set()
+        self.manual=False
         self.tick = 0
         self.balls = []
         self.drag = None
@@ -113,6 +154,10 @@ class Scene(QWidget):
         self.reset()
 
     def reset(self):
+        if self.manual:
+            self.drive(False)
+        self.facing=1
+        self.birds.clear()
         self.edges = {0:Ridge(0,self.height(),self.width(),0)}
         self.flakes = []
         self.route = 0
@@ -159,7 +204,7 @@ class Scene(QWidget):
                 d.x,d.y,d.height = x,y,h
             edges[key]=d
         edges[0]=self.edges[0]
-        if self.blade and self.route in self.edges and self.drag!='truck':
+        if not self.manual and self.blade and self.route in self.edges and self.drag!='truck':
             old=self.edges[self.route]
             if self.route in edges:
                 d=edges[self.route]
@@ -179,6 +224,9 @@ class Scene(QWidget):
         return best
 
     def send(self,key=0,x=-5):
+        if self.manual:
+            self.drive(False)
+        self.facing=1
         d=self.edges[key]
         self.blade=[x,d.y]
         self.route=key
@@ -194,9 +242,122 @@ class Scene(QWidget):
 
     def truck_box(self):
         x,y=self.blade
-        return QRectF(x-108,y-58,116,58)
+        return QRectF(x-(108 if self.facing>0 else 8),y-58,116,58)
+
+    def drive(self,enabled):
+        self.manual=enabled
+        self.keys.clear()
+        if enabled:
+            self.parked=False
+            self.drag=None
+            self.input.setWindowFlag(Qt.WindowDoesNotAcceptFocus,False)
+            self.input.show()
+            self.input.raise_()
+            self.input.activateWindow()
+            self.input.setFocus()
+        else:
+            self.input.setWindowFlag(Qt.WindowDoesNotAcceptFocus,True)
+            if self.blade:
+                self.route=-1
+                self.fall=0
+
+    def steer(self):
+        dx=int(Qt.Key_Right in self.keys)-int(Qt.Key_Left in self.keys)
+        dy=int(Qt.Key_Down in self.keys)-int(Qt.Key_Up in self.keys)
+        if not (dx or dy):
+            return
+        if dx and dx!=self.facing:
+            self.blade[0]+=100*dx
+            self.facing=dx
+        self.blade[0]+=dx*5
+        self.blade[1]+=dy*5
+        x,y=self.blade
+        if not self.truck_box().intersects(QRectF(self.rect())):
+            self.blade=None
+            self.load=0
+            self.drive(False)
+            return
+        if dx:
+            for d in self.edges.values():
+                if abs(y-d.y)<=12 and d.x<=x<d.x+d.width:
+                    if not dy:
+                        self.blade[1]=d.y
+                    i=d.index(x)
+                    self.load+=d.snow[i]
+                    d.snow[i]=0
+                    if not 0<=i+dx<len(d.snow):
+                        if d.height and self.load:
+                            self.scatter(x,d.y+1,self.load,dx*1.3)
+                        self.load=0
+                    break
+            for b in self.balls[:]:
+                if abs(b.x-x)<b.radii[0]+6 and y-28<=b.y<=y+12:
+                    self.load+=sum(math.pi*r*r/5 for r in b.radii)
+                    self.balls.remove(b)
+
+    def waddle(self):
+        if not self.config['penguins']:
+            self.birds.clear()
+            return
+        if len(self.birds)<3 and (not self.birds or self.tick>=self.next_bird):
+            choices=[k for k,d in self.edges.items() if d.y>=48 and min(d.x+d.width,self.width())-max(0,d.x)>90]
+            key=random.choice(choices[:-1] or choices) if not self.birds else random.choice(choices)
+            d=self.edges[key]
+            x=rand(max(d.x,0)+25,min(self.width(),d.x+d.width)-25)
+            self.birds.append(Penguin(x,d.y,key,x-d.x,random.choice([-1,1])))
+            self.next_bird=self.tick+random.randint(130,320)
+        for b in self.birds:
+            if b is self.drag:
+                continue
+            b.cool=max(0,b.cool-1)
+            d=self.edges.get(b.support)
+            if d:
+                left=max(0,d.x)+19
+                right=min(self.width(),d.x+d.width)-19
+                if left>right or d.y<42:
+                    b.support=-1
+                    continue
+                b.x=max(left,min(right,d.x+b.offset))
+                depth=d.snow[d.index(b.x)]
+                b.slide=max(0,b.slide-1) if depth>0.3 else 0
+                if depth>1 and not b.slide and random.random()<.018:
+                    b.slide=random.randint(30,65)
+                if (b.x<=left and b.face<0) or (b.x>=right and b.face>0):
+                    b.face*=-1
+                    b.slide=0
+                b.x+=b.face*(4 if b.slide else 1.05)
+                b.offset=b.x-d.x
+                b.y=d.surface(b.x)-min(depth,20)
+                if self.blade and not b.cool and self.truck_box().adjusted(-54,-18,54,30).contains(QPointF(b.x,b.y-10)):
+                    b.support=-1
+                    b.slide=0
+                    b.cool=40
+                    b.vx=-self.facing*6
+                    b.vy=-15
+            else:
+                b.slide=0
+                b.vy=min(32,b.vy+1)
+                b.x+=b.vx
+                b.vx*=.98
+                if b.x<18 or b.x>self.width()-18:
+                    b.vx*=-.65
+                    b.x=max(18,min(self.width()-18,b.x))
+                if b.vx:
+                    b.face=1 if b.vx>0 else -1
+                line,key=self.below(b.x,b.y,b.y+b.vy)
+                if key is not None and b.vy>=0 and line>=42:
+                    b.y=line
+                    b.support=key
+                    b.offset=b.x-self.edges[key].x
+                else:
+                    b.y=max(40,min(self.height(),b.y+b.vy))
+                    if b.y<=40:
+                        b.vy=abs(b.vy)*.4
 
     def push(self):
+        if self.manual:
+            self.steer()
+            return
         if not self.blade or self.parked or self.drag=='truck':
             return
         x,y=self.blade
@@ -236,25 +397,37 @@ class Scene(QWidget):
     def press(self,p):
         self.last=QPointF(p)
         self.samples=[(time.monotonic(),QPointF(p))]
+        self.drag=next((b for b in reversed(self.birds) if b.box().contains(p)),None)
+        if self.drag:
+            self.drag.support=-1
+            self.drag.slide=0
+            return
         self.drag=self.ball_at(p)
         if self.drag:
             self.drag.support=-1
             self.drag.vx=self.drag.vy=0
         elif self.blade and self.truck_box().contains(p):
             self.drag='truck'
+            self.truck_press=QPointF(p)
+            self.truck_moved=False
+            if self.manual:
+                self.input.activateWindow()
+                self.input.setFocus()
         else:
             self.drag=Ball(p.x(),p.y(),[3])
             self.balls.append(self.drag)
 
     def move_object(self,p):
         if self.drag=='truck':
-            self.blade=[p.x(),p.y()]
+            if (p-self.truck_press).manhattanLength()>4:
+                self.truck_moved=True
+                self.blade=[p.x(),p.y()]
             return
         b=self.drag
         if not b:
             return
         delta=p-self.last
-        if len(b.radii)==1 and self.config['mode']==0:
+        if not isinstance(b,Penguin) and len(b.radii)==1 and self.config['mode']==0:
             mass=((b.radii[0]-3)/12)**2*900
             for k in range(0,int(delta.manhattanLength())+1,4):
                 x=b.x+delta.x()*k/max(1,delta.manhattanLength())
@@ -277,7 +450,20 @@ class Scene(QWidget):
     def release(self,p):
         b=self.drag
         self.drag=None
+        if isinstance(b,Penguin):
+            now=time.monotonic()
+            b.vx=b.vy=0
+            b.y=max(40,min(self.height(),b.y))
+            for t,old in self.samples:
+                if now-t<.09:
+                    v=(p-old)/max(.4,(now-t)*30)
+                    factor=min(1,48/max(1,math.hypot(v.x(),v.y())))
+                    b.vx,b.vy=v.x()*factor,v.y()*factor
+                    break
+            return
         if b=='truck':
+            if not self.truck_moved:
+                return
             self.send(self.target(p),max(0,min(self.width()-1,p.x())))
         elif b:
             if b.radii[0]<=3:
@@ -381,6 +567,7 @@ class Scene(QWidget):
         self.pointer=position
         self.push()
         self.physics()
+        self.waddle()
         mode=self.config['mode']
         count=int(self.width()*self.height()/4100*[.45,1,2.4][self.config['amount']]*[1,1,1.5,.4,.5,.3,.06,.06,.04,0][mode])
         fresh=not self.flakes
@@ -424,6 +611,8 @@ class Scene(QWidget):
                             mask|=QRegion(int(d.x+i*5),int(d.y-h),5,math.ceil(h))
             for b in self.balls:
                 mask|=QRegion(int(b.x-b.radii[0]-3),int(b.top()-10),int(2*b.radii[0]+6),int(b.y-b.top()+13))
+            for bird in self.birds:
+                mask|=QRegion(bird.box().toAlignedRect())
             if self.blade:
                 mask|=QRegion(self.truck_box().toRect())
             if mask.isEmpty():
@@ -505,18 +694,45 @@ class Scene(QWidget):
                 p.setBrush(Qt.white)
                 p.drawRoundedRect(QRectF(-11,-10,22,4),2,2)
                 p.restore()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        for bird in self.birds:
+            p.save()
+            beat=math.sin(self.tick*.52+bird.offset*.025)
+            p.translate(bird.x,bird.y)
+            p.scale(bird.face,1)
+            if bird.slide:
+                p.translate(0,-11)
+                p.rotate(82)
+                p.scale(.63,1.15)
+                p.translate(0,20)
+            elif bird.support!=-1:
+                p.translate(0,-abs(beat)*2)
+                p.rotate(beat*7)
+            else:
+                p.rotate(max(-35,min(35,bird.vy*1.5)))
+            p.drawPixmap(QRectF(-18,-40,36,40),self.penguin,QRectF(self.penguin.rect()))
+            p.restore()
         if self.blade:
             x,y=self.blade
             if self.drag=='truck':
                 d=self.edges[self.target(QPointF(x,y))]
                 p.setPen(QPen(QColor('cyan'),3))
                 p.drawLine(QPointF(x,d.y-2),QPointF(d.x+d.width,d.y-2))
+            if self.manual:
+                p.setPen(QPen(QColor('#60e8ff'),2))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(self.truck_box(),8,8)
+            p.save()
+            if self.facing<0:
+                p.translate(2*x,0)
+                p.scale(-1,1)
             if self.load:
                 p.setBrush(color)
                 p.setPen(Qt.NoPen)
                 r=min(50,math.sqrt(self.load*4))
                 p.drawChord(QRectF(x-8,y-r,2*r,2*r),0,180*16)
-            p.drawPixmap(self.truck_box(),self.truck,QRectF(self.truck.rect()))
+            p.drawPixmap(QRectF(x-108,y-58,116,58),self.truck,QRectF(self.truck.rect()))
+            p.restore()
         p.end()
 
 
@@ -524,6 +740,7 @@ def test(scene,fixture):
     assert not scene.truck.isNull()
     assert any(row[0]==int(fixture.winId()) for row in frames(True)), 'native window missing'
     scene.reset()
+    assert not scene.penguin.isNull()
     scene.edges[1]=Ridge(100,160,300,120)
     scene.edges[2]=Ridge(230,340,350,120)
     scene.edges[1].snow=[7.]*60
@@ -558,6 +775,30 @@ def test(scene,fixture):
         scene.flakes=[]
         scene.step()
         assert not scene.grab().isNull()
+    scene.reset()
+    scene.edges[8]=Ridge(50,200,600,100)
+    scene.edges[8].snow=[7.]*120
+    bird=Penguin(250,193,8,200,1,slide=35)
+    scene.birds=[bird]
+    scene.waddle()
+    assert bird.x==254
+    scene.send(8,230)
+    scene.waddle()
+    assert bird.vy<0 and bird.support==-1
+    scene.press(QPointF(bird.x,bird.y-12))
+    scene.move_object(QPointF(400,130))
+    scene.release(QPointF(400,130))
+    assert bird.vx>0
+    scene.drive(True)
+    scene.keys.add(Qt.Key_Right)
+    scene.steer()
+    assert scene.blade[0]==235 and scene.edges[8].snow[37]==0
+    scene.keys.clear()
+    scene.keys.add(Qt.Key_Left)
+    for _ in range(60):
+        if scene.manual:
+            scene.steer()
+    assert not scene.manual and scene.blade is None
     scene.grab()
     scene.input.grab()
     Path('passed.txt').write_text('Native window, plow, snow transfer, rolling, stacking, impact and drawing passed')
@@ -578,7 +819,7 @@ def main():
             QMessageBox.information(None,'Flurry','Enable desktop compositing before starting Flurry.')
             return 1
     settings=QSettings('Flurry','Desktop')
-    config={'mode':0,'amount':1,'lights':False,'behind':False}
+    config={'mode':0,'amount':1,'lights':False,'behind':False,'penguins':True}
     if not TEST:
         for k,v in config.items():
             config[k]=settings.value(k,v,type=type(v))
@@ -612,6 +853,7 @@ def main():
     pause.setCheckable(True)
     def toggle(value):
         for s in scenes:
+            if s.manual: s.drive(False)
             s.setVisible(not value)
             s.input.hide()
     pause.toggled.connect(toggle)
@@ -634,6 +876,10 @@ def main():
     behind.setCheckable(True)
     behind.setChecked(config['behind'])
     behind.toggled.connect(lambda on:change('behind',on))
+    birds=menu.addAction('Penguins')
+    birds.setCheckable(True)
+    birds.setChecked(config['penguins'])
+    birds.toggled.connect(lambda on:change('penguins',on))
     lights=menu.addAction('Window Lights')
     lights.setCheckable(True)
     lights.setChecked(config['lights'])
