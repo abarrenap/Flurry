@@ -10,7 +10,7 @@ Choose an archive from [GitHub Releases](https://github.com/abarrenap/Flurry/rel
 
 | Platform | Archive | Getting started |
 | --- | --- | --- |
-| Windows x64 | `Flurry-Windows-x64.zip` | Extract the whole ZIP and start `Flurry.exe` inside the Flurry folder. Keep the adjacent `_internal` folder. Right-click the tray icon for controls. |
+| Windows x64 | `Flurry-Windows-x64.exe` | Double-click the standalone executable. No installation or extraction is required. Right-click the tray icon for controls. |
 | Linux x86-64 | `Flurry-Linux-X11-x64.tar.gz` | Use an X11 session with compositing and an EWMH window manager. Extract the archive and run `./Flurry/Flurry`. |
 | macOS Apple silicon | `Flurry-macOS-arm64.zip` | Extract and move Flurry.app into Applications. Open the snowflake in the menu bar. |
 
@@ -38,7 +38,7 @@ python -m pip install -r desktop/requirements.txt
 python desktop/flurry.py
 ```
 
-Run `python desktop/flurry.py --test` in a graphical session for a short desktop integration test. The [Desktop workflow](.github/workflows/desktop.yml) builds standalone folders with PyInstaller, starts the packaged executables and tests window detection, weather rendering, snow transfer, snowball stacking and impacts. The tests use Windows runners and Xvfb with Openbox on Linux. They do not cover every desktop environment or real mouse gesture.
+Run `python desktop/flurry.py --test` in a graphical session for a short desktop integration test. The [Desktop workflow](.github/workflows/desktop.yml) builds a single executable on Windows and a standalone folder on Linux with PyInstaller, starts the packaged executables and tests window detection, weather rendering, snow transfer, snowball stacking and impacts. The tests use Windows runners and Xvfb with Openbox on Linux. They do not cover every desktop environment or real mouse gesture.
 
 ## Build on macOS
 
