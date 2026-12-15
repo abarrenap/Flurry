@@ -7,10 +7,10 @@ import time
 import traceback
 from pathlib import Path
 from dataclasses import dataclass, field
-from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QSettings
+from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QSettings, QSize
 from PySide6.QtGui import (QColor, QPainter, QIcon, QPixmap, QRegion, QPen,
                             QCursor, QRadialGradient, QPolygonF, QActionGroup)
-from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QMessageBox, QWidgetAction, QPushButton, QLabel, QButtonGroup
 from windows import frames
 
 ROOT = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
@@ -960,6 +960,22 @@ def main():
         def verify():
             try:
                 test(scenes[0],fixture)
+                menu.popup(QPoint(10,10))
+                pause.click()
+                assert pause.isChecked()
+                for n in range(10):
+                    picker.click()
+                    assert not options.isHidden()
+                    choose(n)
+                    assert weather.text()==MODES[n] and not banner.pixmap().isNull()
+                amounts.button(2).click()
+                assert config['amount']==2
+                switches['lights'].click()
+                assert config['lights']
+                panel.grab().save('panel.png')
+                truck.click()
+                assert not pause.isChecked() and scenes[0].blade
+                print('Menu, ten previews, controls and truck passed')
             except Exception:
                 import traceback
                 Path('passed.txt').write_text(traceback.format_exc())
@@ -971,9 +987,50 @@ def main():
     icon=QIcon(str(ROOT/'Icon.png' if getattr(sys,'frozen',False) else ROOT/'Artwork/Icon.png'))
     tray=QSystemTrayIcon(icon)
     menu=QMenu()
-    pause=menu.addAction('Pause Flurry')
+    menu.setStyleSheet("""
+        QMenu, QWidget#panel {background:#101d31; color:#f2f7ff; border:0; padding:0}
+        QLabel, QPushButton {font-size:13px; color:#edf5ff; background:transparent; border:none}
+        QPushButton {border-radius:8px; padding:5px 8px; font-weight:500}
+        QPushButton:hover, QPushButton:focus {background:#304968}
+        QPushButton#main {background:#96e1fa; color:#102940; font-weight:600; font-size:14px}
+        QPushButton#main:hover {background:#c1efff}
+        QPushButton#secondary {background:#20334c}
+        QPushButton#secondary:hover {background:#314b6c}
+        QPushButton#segment {color:#bacee5; font-size:12px}
+        QPushButton#segment:checked {background:#365676; color:white; font-weight:600}
+        QPushButton#switch {text-align:left; padding-left:0px}
+        QPushButton#subtle {color:#b9cde5; font-size:12px}
+        QPushButton#weather {background:rgba(80,125,179,110);font-size:12px;color:white}
+        QPushButton#weather:hover {background:#386696}
+    """)
+    panel=QWidget()
+    panel.setObjectName('panel')
+    panel.setFixedSize(336,492)
+    holder=QWidgetAction(menu)
+    holder.setDefaultWidget(panel)
+    menu.addAction(holder)
+
+    def label(text,x,y,w,h,style='',parent=panel):
+        widget=QLabel(text,parent)
+        widget.setGeometry(x,y,w,h)
+        widget.setStyleSheet(style)
+        return widget
+
+    def button(text,x,y,w,h,kind='',parent=panel):
+        widget=QPushButton(text,parent)
+        widget.setObjectName(kind)
+        widget.setGeometry(x,y,w,h)
+        widget.setCursor(Qt.PointingHandCursor)
+        return widget
+
+    def divider(y):
+        label('',16,y,304,1,'background:#263951')
+    label('',16,14,30,30).setPixmap(icon.pixmap(30,30))
+    label('Flurry',51,13,135,32,'font-size:20px; font-weight:700')
+    pause=button('Ⅱ   Pause',231,14,89,29,'secondary')
     pause.setCheckable(True)
     def toggle(value):
+        pause.setText('▶  Resume' if value else 'Ⅱ   Pause')
         for s in scenes:
             if s.manual: s.drive(False)
             s.setVisible(not value)
@@ -981,44 +1038,103 @@ def main():
     pause.toggled.connect(toggle)
     def change(k,value):
         config[k]=value
-        settings.setValue(k,value)
+        if not TEST:
+            settings.setValue(k,value)
         if k=='mode':
             for s in scenes:
                 s.reset()
-    for title,key,items in [('Weather','mode',MODES),('Intensity','amount',['Light','Cozy','Heavy'])]:
-        sub=menu.addMenu(title)
-        group=QActionGroup(sub)
-        for i,name in enumerate(items):
-            action=sub.addAction(name)
-            group.addAction(action)
-            action.setCheckable(True)
-            action.setChecked(config[key]==i)
-            action.triggered.connect(lambda checked,k=key,n=i:change(k,n))
-    behind=menu.addAction('Flakes behind windows')
-    behind.setCheckable(True)
-    behind.setChecked(config['behind'])
-    behind.toggled.connect(lambda on:change('behind',on))
-    birds=menu.addAction('Penguins')
-    birds.setCheckable(True)
-    birds.setChecked(config['penguins'])
-    birds.toggled.connect(lambda on:change('penguins',on))
-    lights=menu.addAction('Window Lights')
-    lights.setCheckable(True)
-    lights.setChecked(config['lights'])
-    lights.toggled.connect(lambda on:change('lights',on))
-    menu.addAction('Send Snowplow',lambda:[s.send() for s in scenes])
-    menu.addAction('Clear Drifts',lambda:[s.reset() for s in scenes])
-    menu.addAction('Remove All Snowballs & Snowmen',lambda:[s.balls.clear() for s in scenes])
-    menu.addSeparator()
-    menu.addAction('Quit Flurry',app.quit)
+    banner=label('',16,57,304,104)
+    banner.setScaledContents(True)
+    weather=label('',31,69,178,38,'font-size:25px; font-weight:700; color:white')
+    picker=button('Weather  ▾',31,116,100,29,'weather')
+    options=QWidget(panel)
+    options.setGeometry(0,51,336,441)
+    options.setStyleSheet('QWidget#weatherOptions {background:#101d31}')
+    options.setObjectName('weatherOptions')
+    options.hide()
+    def choose(i):
+        if i!=config['mode']:
+            change('mode',i)
+        weather.setText(MODES[i])
+        banner.setPixmap(QPixmap(str(skies/f'Sky{i}.png')))
+        options.hide()
+    skies=ROOT/'Skies' if getattr(sys,'frozen',False) else ROOT/'Resources/Skies'
+    choose(config['mode'])
+    picker.clicked.connect(options.show)
+    button('‹   Back',14,0,80,30,'subtle',options).clicked.connect(options.hide)
+    for i,name in enumerate(MODES):
+        x=16+(i%2)*156
+        y=36+(i//2)*78
+        tile=button(name,x,y,148,70,'secondary',options)
+        tile.setStyleSheet('padding-top:42px;font-size:12px')
+        preview=label('',x+5,y+4,138,41,parent=options)
+        preview.setAttribute(Qt.WA_TransparentForMouseEvents)
+        preview.setScaledContents(True)
+        preview.setPixmap(QPixmap(str(skies/f'Sky{i}.png')))
+        tile.clicked.connect(lambda checked,n=i:choose(n))
+    label('INTENSITY',18,172,200,20,'font-size:10px;font-weight:700;letter-spacing:1px;color:#99b6d6')
+    label('',16,198,304,36,'background:#1b2e46;border-radius:10px')
+    amounts=QButtonGroup(panel)
+    for i,title in enumerate(['Light','Cozy','Heavy']):
+        segment=button(title,19+i*100,201,98,30,'segment')
+        segment.setCheckable(True)
+        amounts.addButton(segment,i)
+        segment.setChecked(config['amount']==i)
+    amounts.idClicked.connect(lambda n:change('amount',n))
+
+    class Switch(QPushButton):
+        def paintEvent(self,event):
+            super().paintEvent(event)
+            p=QPainter(self)
+            p.setPen(Qt.NoPen)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setBrush(QColor('#60d4ed' if self.isChecked() else '#40536b'))
+            p.drawRoundedRect(QRectF(266,9,36,20),10,10)
+            p.setBrush(QColor('#102039' if self.isChecked() else '#e4ecf7'))
+            p.drawEllipse(QPointF(292 if self.isChecked() else 276,19),7,7)
+            p.end()
+    switches={}
+    for i,(k,title) in enumerate([('penguins','Penguins'),('lights','Window lights'),('behind','Flakes behind windows')]):
+        control=Switch(title,panel)
+        control.setObjectName('switch')
+        control.setCursor(Qt.PointingHandCursor)
+        control.setGeometry(16,246+38*i,304,38)
+        control.setCheckable(True)
+        control.setChecked(config[k])
+        control.toggled.connect(lambda on,key=k:change(key,on))
+        switches[k]=control
+    divider(366)
+    truck=button('  Send snowplow',16,380,304,40,'main')
+    truck.setIcon(QIcon(scenes[0].truck))
+    truck.setIconSize(QSize(46,24))
+    def send():
+        if not persistent:
+            menu.hide()
+        if pause.isChecked():
+            pause.click()
+        for scene in scenes:
+            scene.send()
+    truck.clicked.connect(send)
+    button('Clear drifts',16,427,112,29,'secondary').clicked.connect(lambda:[s.reset() for s in scenes])
+    button('Clear balls & snowmen',135,427,185,29,'secondary').clicked.connect(lambda:[s.balls.clear() for s in scenes])
+    button('Quit Flurry',225,461,95,28,'subtle').clicked.connect(app.quit)
+    label('←  →   Double-click to drive',17,462,204,25,'font-size:11px;color:#99b6d6')
+    options.raise_()
+    menu.aboutToHide.connect(options.hide)
+    persistent=not TEST and not tray.isSystemTrayAvailable()
     tray.setContextMenu(menu)
     tray.setToolTip('Flurry')
     tray.show()
-    if not TEST and not tray.isSystemTrayAvailable():
+    if persistent:
         menu.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
         menu.setWindowTitle('Flurry')
         menu.show()
         menu.aboutToHide.connect(app.quit)
+    else:
+        def popup(reason):
+            if reason==QSystemTrayIcon.Trigger and not menu.isVisible():
+                menu.popup(QCursor.pos())
+        tray.activated.connect(popup)
     def step():
         if pause.isChecked():
             return
