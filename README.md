@@ -24,7 +24,7 @@ The desktop ports approximate window corners. The **Flakes behind windows** swit
 
 ## Play with the snow
 
-- Open the menu bar or system tray menu to change the weather, adjust intensity, turn on festive lights or pause.
+- Open Flurry from the menu bar or system tray. Select **Weather** to browse the ten illustrated scenes. Pick an intensity, turn on window lights or pause directly in the main panel.
 - Choose **Snow**. Drag through accumulated snow to roll a ball. Roll it through more snow to grow it, up to 30 points across.
 - Stack three balls from largest to smallest to build a snowman. Throw a ball at it to knock it apart. Double-click a ball or snowman to remove it.
 - Choose **Send Snowplow** and drag the truck onto a window. The blade starts at the pointer and clears to the right. Snow spills over the edge and the truck waits there until you move it or the window disappears.

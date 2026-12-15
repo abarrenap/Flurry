@@ -41,7 +41,9 @@ jobs:
           $p = Start-Process -FilePath ./Flurry-Windows-x64.exe -ArgumentList '--test' -PassThru -Wait
           if ($p.ExitCode -ne 0 -or !(Test-Path 'passed.txt')) { Get-Content passed.txt; throw 'Test failed' }
           Get-Content passed.txt
+          $snapshots = Get-Item panel.png, picker.png
           Pop-Location
+          Copy-Item -Path $snapshots.FullName -Destination .
           Move-Item dist/Flurry.exe Flurry-Windows-x64.exe
           Get-FileHash Flurry-Windows-x64.exe | Format-List
       - name: Test Linux bundle
@@ -59,5 +61,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Menu-${{ matrix.platform }}
-          path: panel.png
+          path: |
+            panel.png
+            picker.png
           if-no-files-found: error

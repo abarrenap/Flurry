@@ -963,6 +963,156 @@ final class SnowYard {
         fit(p)
     }
 }
+import SwiftUI
+
+struct FlurryPanel:View {
+    let owner:Controller
+    init(owner:Controller,pickerOpen:Bool=false){
+        self.owner=owner
+        self._choosing=State(initialValue:pickerOpen)
+    }
+    @State private var choosing:Bool
+    @State private var weather=mode
+    @State private var strength=intensity
+    @State private var stopped=paused
+    @State private var birds=prefs.bool(forKey:"penguins")
+    @State private var bulbs=lights
+    @State private var back=behind
+    let sky=Color(red:0.59,green:0.88,blue:0.98)
+    let secondary=Color(red:0.61,green:0.73,blue:0.85)
+    let card=Color(red:0.125,green:0.2,blue:0.30)
+    let ink=Color(red:0.063,green:0.114,blue:0.192)
+    func scene(_ n:Int)->Image {
+        guard let url=Bundle.main.url(forResource:"Sky\(n)",withExtension:"png",subdirectory:"Skies"),
+              let img=NSImage(contentsOf:url) else{return Image(systemName:"cloud")}
+        return Image(nsImage:img)
+    }
+    func pill(_ name:String,_ symbol:String,action:@escaping ()->Void)->some View {
+        Button(action:action){
+            Label(name,systemImage:symbol)
+                .font(.system(size:12,weight:.medium))
+                .frame(maxWidth:.infinity,minHeight:31)
+                .background(card,in:RoundedRectangle(cornerRadius:9))
+        }
+    }
+    func setting(_ name:String,_ symbol:String,_ binding:Binding<Bool>,_ tag:Int)->some View {
+        Button {
+            withAnimation(.easeOut(duration:0.14)){binding.wrappedValue.toggle()}
+            owner.choose(tag)
+        } label:{
+            HStack(spacing:10){
+                Image(systemName:symbol).foregroundStyle(sky).frame(width:19)
+                Text(name).font(.system(size:13,weight:.medium))
+                Spacer()
+                Capsule().fill(binding.wrappedValue ? sky:secondary.opacity(0.35))
+                    .frame(width:36,height:20)
+                    .overlay(alignment:binding.wrappedValue ? .trailing:.leading){
+                        Circle().fill(binding.wrappedValue ? ink:Color.white).frame(width:14,height:14).padding(3)
+                    }
+            }.frame(height:37).contentShape(Rectangle())
+        }.accessibilityValue(binding.wrappedValue ? "On":"Off")
+    }
+    var header:some View {
+        HStack(spacing:7){
+            Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:34,height:34)
+            Text("Flurry").font(.system(size:21,weight:.bold,design:.rounded))
+            Spacer()
+            pill(stopped ? "Resume":"Pause",stopped ? "play.fill":"pause.fill"){
+                stopped.toggle();owner.choose(13)
+            }.frame(width:94)
+        }
+    }
+    var picker:some View {
+        VStack(spacing:8){
+            HStack {
+                Button {choosing=false} label:{Label("Back",systemImage:"chevron.left").foregroundStyle(sky)}
+                Spacer()
+                Text("Weather").font(.headline)
+            }.frame(height:28)
+            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:7){
+                ForEach(modes.indices,id:\.self){ i in
+                    Button {
+                        if weather != i {weather=i;owner.choose(i)}
+                        choosing=false
+                    } label:{
+                        VStack(spacing:3){
+                            scene(i).resizable().frame(height:43)
+                            HStack(spacing:4){
+                                Text(modes[i])
+                                if weather==i {Image(systemName:"checkmark.circle.fill").foregroundStyle(sky)}
+                            }.font(.system(size:12,weight:.medium))
+                        }.padding(5).background(card,in:RoundedRectangle(cornerRadius:10))
+                    }
+                }
+            }
+        }
+    }
+    var controls:some View {
+        VStack(spacing:0){
+            ZStack(alignment:.leading){
+                scene(weather).resizable().frame(width:304,height:104)
+                VStack(alignment:.leading,spacing:9){
+                    Text(modes[weather]).font(.system(size:26,weight:.bold,design:.rounded))
+                    Button {choosing=true} label:{
+                        HStack(spacing:7){
+                            Text("Weather")
+                            Image(systemName:"chevron.down").font(.system(size:10,weight:.bold))
+                        }.font(.system(size:12,weight:.medium)).padding(.horizontal,11).frame(height:27)
+                            .background(.white.opacity(0.15),in:Capsule())
+                    }
+                }.padding(.leading,16)
+            }
+            Text("INTENSITY").tracking(1.2).font(.system(size:10,weight:.bold)).foregroundStyle(secondary)
+                .frame(maxWidth:.infinity,alignment:.leading).padding(.top,16).padding(.bottom,7)
+            HStack(spacing:2){
+                ForEach(0..<3,id:\.self){i in
+                    Button {strength=i;owner.choose(10+i)} label:{
+                        Text(["Light","Cozy","Heavy"][i]).font(.system(size:12,weight:.semibold))
+                            .frame(maxWidth:.infinity,minHeight:29)
+                            .foregroundStyle(strength==i ? Color.white:secondary)
+                            .background(strength==i ? sky.opacity(0.22):Color.clear,in:RoundedRectangle(cornerRadius:8))
+                            .contentShape(Rectangle())
+                    }
+                }
+            }.padding(3).background(card,in:RoundedRectangle(cornerRadius:10))
+            VStack(spacing:0){
+                setting("Penguins","pawprint.fill",$birds,23)
+                setting("Window lights","lightbulb.fill",$bulbs,14)
+                setting("Behind windows","macwindow.on.rectangle",$back,15)
+            }.padding(.vertical,9)
+            Rectangle().fill(secondary.opacity(0.18)).frame(height:1)
+            Button {
+                if stopped {stopped=false;owner.choose(13)}
+                owner.choose(17);owner.popover.performClose(nil)
+            } label:{
+                HStack(spacing:8){
+                    Image(nsImage:NSImage(named:"Plow")!).resizable().frame(width:48,height:24)
+                    Text("Send snowplow").font(.system(size:14,weight:.bold,design:.rounded))
+                }.foregroundStyle(ink).frame(maxWidth:.infinity,minHeight:40)
+                    .background(sky,in:RoundedRectangle(cornerRadius:11))
+            }.padding(.top,13)
+            HStack(spacing:7){
+                pill("Clear drifts","wind"){owner.choose(18)}.frame(width:111)
+                pill("Clear balls & snowmen","trash"){owner.choose(22)}
+            }.padding(.top,8)
+            HStack {
+                Text("Double-click the plow to drive  ← →").foregroundStyle(secondary).font(.system(size:11))
+                Spacer()
+                Button("Quit Flurry"){owner.choose(20)}.font(.system(size:12,weight:.medium)).keyboardShortcut("q")
+            }.padding(.top,13)
+        }
+    }
+    var body:some View {
+        VStack(spacing:11){
+            header
+            if choosing {picker} else {controls}
+            Spacer(minLength:0)
+        }.padding(.horizontal,16).padding(.top,12)
+        .frame(width:336,height:492,alignment:.top)
+        .foregroundStyle(.white).background(ink).buttonStyle(.plain)
+        .environment(\.colorScheme,.dark)
+    }
+}
 final class Controller:NSObject,NSApplicationDelegate {
     let yard=SnowYard()
     let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
@@ -1267,31 +1417,41 @@ final class Controller:NSObject,NSApplicationDelegate {
             print("Gravity, window tracking, growth and removal passed")
             yard.clear()
             print("Screens",views.count,"ledges",views.map{$0.order.count-1},"particles",views.map{$0.flakes.count})
+            if CommandLine.arguments.contains("--preview") {
+                MainActor.assumeIsolated {
+                for open in [false,true] {
+                let renderer=ImageRenderer(content:FlurryPanel(owner:self,pickerOpen:open))
+                renderer.scale=2
+                let bitmap=NSBitmapImageRep(cgImage:renderer.cgImage!)
+                try! bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:open ? "picker.png":"panel.png"))
+                }
+                showPanel()
+                precondition(popover.isShown)
+                popover.performClose(nil)
+                }
+            }
             NSApp.terminate(nil)
         }
     }
+    let popover=NSPopover()
     func menu(){
-        let m=NSMenu()
-        func add(_ name:String,_ tag:Int,_ active:Bool=false,_ parent:NSMenu?=nil){
-            let i=(parent ?? m).addItem(withTitle:name,action:#selector(selectItem(_:)),keyEquivalent:tag==20 ? "q":"")
-            i.target=self;i.tag=tag;i.state=active ? .on:.off
-        }
-        add(paused ? "Resume Flurry":"Pause Flurry",13)
-        let sub=NSMenu()
-        m.addItem(withTitle:"Weather · "+modes[mode],action:nil,keyEquivalent:"").submenu=sub
-        for (i,name) in modes.enumerated(){add(name,i,i==mode,sub)}
-        for (i,name) in ["Light","Cozy","Heavy"].enumerated(){add(name,i+10,intensity==i)}
-        m.addItem(.separator());add("Window Lights",14,lights);add("Behind Windows",15,behind)
-        add("Penguins",23,prefs.bool(forKey:"penguins"))
-        m.addItem(.separator());add("Send Snowplow",17);add("Clear Drifts",18)
-        m.addItem(.separator());add("Remove All Snowballs & Snowmen",22)
-        m.addItem(.separator());add("Quit Flurry",20)
-        item.menu=m
+        popover.behavior = .transient
+        popover.contentSize=NSSize(width:336,height:492)
+        item.button?.target=self
+        item.button?.action=#selector(showPanel)
+        item.button?.sendAction(on:[.leftMouseUp,.rightMouseUp])
     }
-    @objc func selectItem(_ sender:NSMenuItem){
-        switch sender.tag {
-        case 0...9: mode=sender.tag;prefs.set(mode,forKey:"weather");rebuild()
-        case 10...12: intensity=sender.tag-10;prefs.set(intensity,forKey:"amount");views.forEach{$0.flakes=[]}
+    @objc func showPanel(){
+        if popover.isShown {popover.performClose(nil);return}
+        guard let button=item.button else{return}
+        popover.contentViewController=NSHostingController(rootView:FlurryPanel(owner:self))
+        popover.show(relativeTo:button.bounds,of:button,preferredEdge:.minY)
+        popover.contentViewController?.view.window?.level = .popUpMenu
+    }
+    func choose(_ tag:Int){
+        switch tag {
+        case 0...9: mode=tag;prefs.set(mode,forKey:"weather");rebuild()
+        case 10...12: intensity=tag-10;prefs.set(intensity,forKey:"amount");views.forEach{$0.flakes=[]}
         case 13: paused.toggle();rebuild()
         case 14: lights.toggle();prefs.set(lights,forKey:"lights")
         case 15: behind.toggle();prefs.set(behind,forKey:"behind");rebuild()
@@ -1301,7 +1461,6 @@ final class Controller:NSObject,NSApplicationDelegate {
         case 18: views.forEach{$0.reset()}
         default:NSApp.terminate(nil)
         }
-        menu()
     }
 }
 let app=NSApplication.shared

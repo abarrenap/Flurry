@@ -972,7 +972,11 @@ def main():
                 assert config['amount']==2
                 switches['lights'].click()
                 assert config['lights']
+                choose(0)
                 panel.grab().save('panel.png')
+                picker.click()
+                panel.grab().save('picker.png')
+                choose(0)
                 truck.click()
                 assert not pause.isChecked() and scenes[0].blade
                 print('Menu, ten previews, controls and truck passed')
@@ -1116,7 +1120,7 @@ def main():
             scene.send()
     truck.clicked.connect(send)
     button('Clear drifts',16,427,112,29,'secondary').clicked.connect(lambda:[s.reset() for s in scenes])
-    button('Clear balls & snowmen',135,427,185,29,'secondary').clicked.connect(lambda:[s.balls.clear() for s in scenes])
+    button('Clear balls && snowmen',135,427,185,29,'secondary').clicked.connect(lambda:[s.balls.clear() for s in scenes])
     button('Quit Flurry',225,461,95,28,'subtle').clicked.connect(app.quit)
     label('←  →   Double-click to drive',17,462,204,25,'font-size:11px;color:#99b6d6')
     options.raise_()
