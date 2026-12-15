@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="240" viewBox="0 0 120 60">
+<defs>
+<linearGradient id="paint" x2="0" y2="1"><stop stop-color="#ffce55"/><stop offset=".45" stop-color="#fa7b13"/><stop offset="1" stop-color="#b83a08"/></linearGradient>
+<linearGradient id="glass" x2=".6" y2="1"><stop stop-color="#c1ebff"/><stop offset=".48" stop-color="#507893"/><stop offset="1" stop-color="#132637"/></linearGradient>
+<linearGradient id="steel" x2="0" y2="1"><stop stop-color="#ecf7ff"/><stop offset=".5" stop-color="#63788b"/><stop offset="1" stop-color="#2c3c4d"/></linearGradient>
+<g id="wheel"><circle r="10" fill="#141c26" stroke="#394550"/><circle r="7" fill="url(#steel)" stroke="black"/><circle r="4" fill="#304456" stroke="#cedbe6" stroke-dasharray="1 2"/><circle r="2" fill="#98a6b0"/></g>
+</defs>
+<g stroke="#253545" stroke-width="1.2" stroke-linejoin="round">
+<path fill="#243849" d="M4 35h89v12H4z"/><path fill="url(#steel)" d="M51 36V4h4v32M40 43h19v10H40z"/>
+<path fill="url(#paint)" d="M2 12h49l-6 24H8z"/>
+<path stroke="#b95213" stroke-width="3" d="M11 14l4 19m6-19 3 19m7-19 2 19m9-19-2 19"/>
+<path stroke="#fff4cc" stroke-width="2" stroke-dasharray="6 3" d="M8 32h37"/>
+<path fill="white" stroke="#a8c0d3" d="M2 12Q4 6 13 9Q22 4 33 8Q46 5 51 12Z"/>
+<path fill="url(#paint)" d="M57 42V10Q57 7 61 7h15l8 19 11 2 2 15H89Q80 27 68 42Z"/>
+<path fill="url(#glass)" d="M61 11h13l6 14H61z"/><path d="M70 11v14M61 29h5M81 22h5v-6" fill="none"/>
+<path fill="#fff" stroke="none" d="M58 6q10-5 19 0v2H58z"/><rect x="63" y="1" width="7" height="5" rx="2" fill="#ffb400"/>
+<path stroke="url(#steel)" stroke-width="4" d="M89 46l21 6M94 41l12-6"/>
+<path fill="#fff9bd" d="M90 32h7v5h-7z"/><path stroke="#b5ccd9" stroke-width="2" d="M3 38h41M58 44h10"/>
+<use href="#wheel" x="16" y="49"/><use href="#wheel" x="38" y="49"/><use href="#wheel" x="79" y="49"/>
+<path fill="url(#paint)" d="M99 31l11-3q-7 17 9 29l-13 2q-12-11-7-28Z"/>
+<path stroke="#ffe699" stroke-width="2" fill="none" d="M108 30q-5 16 9 26"/>
+<path stroke="#364a5c" stroke-width="3" d="M105 58l14-2"/>
+</g></svg>

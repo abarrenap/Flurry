@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+APP=build/Flurry.app
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp Info.plist "$APP/Contents/"
+cp Resources/Flurry.icns Resources/Plow.png "$APP/Contents/Resources/"
+xcrun swiftc -O -module-cache-path "$PWD/build/cache" Sources/Flurry.swift -o "$APP/Contents/MacOS/Flurry"
+codesign --force --sign - "$APP"
+codesign --verify --strict "$APP"
+ditto -c -k --keepParent "$APP" build/Flurry.zip
