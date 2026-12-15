@@ -1,0 +1,629 @@
+"""Flurry desktop overlay for Windows and X11. Coordinates are local to a screen."""
+import math
+import random
+import sys
+import os
+import time
+from pathlib import Path
+from dataclasses import dataclass, field
+from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QSettings
+from PySide6.QtGui import (QColor, QPainter, QIcon, QPixmap, QRegion, QPen,
+                            QCursor, QRadialGradient, QPolygonF, QActionGroup)
+from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu, QMessageBox
+from windows import frames
+
+ROOT = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
+MODES = ['Snow','Rain','Storm','Leaves','Petals','Fireflies','Meteors','Mist','Clouds','Clear']
+rand = random.uniform
+TEST = '--test' in sys.argv
+FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+         Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+
+
+@dataclass
+class Ridge:
+    x: float
+    y: float
+    width: int
+    height: int
+    snow: list = field(default_factory=list)
+
+    def __post_init__(self):
+        self.snow = [0.] * math.ceil(self.width/5)
+
+    def index(self, x):
+        return min(len(self.snow)-1, max(0, int((x-self.x)/5)))
+
+    def surface(self, x):
+        r = 10 if self.height else 0
+        dx = max(0, r-min(x-self.x,self.x+self.width-x))
+        return self.y+r-math.sqrt(max(0,r*r-dx*dx))
+
+
+@dataclass(eq=False)
+class Ball:
+    x: float
+    y: float
+    radii: list
+    vx: float = 0
+    vy: float = 0
+    support: int = -1
+    offset: float = 0
+    thrown: bool = False
+    cooldown: int = 0
+
+    def parts(self):
+        y = self.y
+        for r in self.radii:
+            yield y-r, r
+            y -= 1.8*r
+
+    def top(self):
+        return self.y-1.8*sum(self.radii)
+
+
+class Input(QWidget):
+    """Only snow and movable objects intercept clicks. Empty masks are hidden."""
+    def __init__(self, scene):
+        super().__init__(None, FLAGS)
+        self.scene = scene
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setGeometry(scene.geometry())
+        self.setCursor(Qt.OpenHandCursor)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(0,0,0,1))
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button()==Qt.LeftButton:
+            self.scene.press(e.position())
+
+    def mouseDoubleClickEvent(self, e):
+        b = self.scene.ball_at(e.position())
+        if b:
+            self.scene.balls.remove(b)
+            self.scene.drag = None
+
+    def mouseMoveEvent(self, e):
+        if self.scene.drag:
+            self.scene.move_object(e.position())
+
+    def mouseReleaseEvent(self, e):
+        self.scene.release(e.position())
+
+
+class Scene(QWidget):
+    def __init__(self, screen, config):
+        super().__init__(None, FLAGS | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setGeometry(screen.geometry())
+        self.config = config
+        self.input = Input(self)
+        self.truck = QPixmap(str(ROOT/'Plow.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Plow.png'))
+        self.tick = 0
+        self.balls = []
+        self.drag = None
+        self.last = QPointF()
+        self.reset()
+
+    def reset(self):
+        self.edges = {0:Ridge(0,self.height(),self.width(),0)}
+        self.flakes = []
+        self.route = 0
+        self.blade = None
+        self.parked = False
+        self.fall = 0
+        self.load = 0
+        self.drag = None
+
+    def scatter(self, x, y, mass, speed=0):
+        n = min(90,max(1,math.ceil(mass/3)))
+        for _ in range(n):
+            self.flakes.append([x,y,rand(-1,1)+speed,rand(-3,1),rand(1,3),mass/n])
+
+    def sync(self, rows):
+        edges = {}
+        g = self.geometry()
+        scale = self.devicePixelRatio()
+        for key,x,y,w,h in rows:
+            x,y = (x-g.x())/scale,(y-g.y())/scale
+            w,h = round(w/scale),round(h/scale)
+            if w<90 or h<45 or y<1 or y>=self.height() or x+w<=0 or x>=self.width():
+                continue
+            d = self.edges.get(key)
+            if d is None:
+                d = Ridge(x,y,w,h)
+            elif w != d.width:
+                new = Ridge(x,y,w,h)
+                for i,m in enumerate(d.snow):
+                    if m<=0:
+                        continue
+                    px = d.x+min(i*5+2,d.width-1)
+                    if x<=px<x+w:
+                        new.snow[new.index(px)] += m
+                    else:
+                        self.scatter(px,d.y,m)
+                d = new
+            else:
+                if abs(x-d.x)>80 or abs(y-d.y)>90:
+                    for i,m in enumerate(d.snow):
+                        if m:
+                            self.scatter(d.x+i*5,d.y,m)
+                            d.snow[i]=0
+                d.x,d.y,d.height = x,y,h
+            edges[key]=d
+        edges[0]=self.edges[0]
+        if self.blade and self.route in self.edges and self.drag!='truck':
+            old=self.edges[self.route]
+            if self.route in edges:
+                d=edges[self.route]
+                self.blade=[d.x+(d.width if self.parked else self.offset),d.y]
+            else:
+                self.route=-1
+                self.parked=False
+        self.edges=edges
+
+    def below(self,x,y,end, snow=False):
+        best=(float('inf'),None)
+        for key,d in self.edges.items():
+            if d.x<=x<d.x+d.width:
+                line=d.surface(x)
+                if line>=y-0.01 and line<=end+(d.snow[d.index(x)] if snow else 0) and line<best[0]:
+                    best=(line,key)
+        return best
+
+    def send(self,key=0,x=-5):
+        d=self.edges[key]
+        self.blade=[x,d.y]
+        self.route=key
+        self.parked=False
+        self.offset=x-d.x
+        self.fall=0
+
+    def target(self,p):
+        for key,d in self.edges.items():
+            if d.x<=p.x()<d.x+d.width and d.y-22<=p.y()<d.y+d.height:
+                return key
+        return 0
+
+    def truck_box(self):
+        x,y=self.blade
+        return QRectF(x-108,y-58,116,58)
+
+    def push(self):
+        if not self.blade or self.parked or self.drag=='truck':
+            return
+        x,y=self.blade
+        if self.route not in self.edges:
+            self.fall=min(32,self.fall+1.6)
+            line,key=self.below(min(self.width()-1,x),y,y+self.fall)
+            if key is not None:
+                self.send(key,x)
+            else:
+                self.blade[1]+=self.fall
+            return
+        d=self.edges[self.route]
+        for b in self.balls[:]:
+            if b is not self.drag and x-16<=b.x<=x+8+b.radii[0] and y-28<=b.y<=y+12:
+                self.load+=sum(math.pi*r*r/5 for r in b.radii)
+                self.balls.remove(b)
+        if x>=d.x+d.width:
+            if self.route:
+                if self.load:
+                    self.scatter(min(self.width()-1,x+1),y+1,self.load,1.3)
+                self.parked=True
+                self.blade[0]=d.x+d.width
+            elif x>self.width()+115:
+                self.blade=None
+            self.load=0
+        elif x>=d.x:
+            i=d.index(x)
+            self.load+=d.snow[i]
+            d.snow[i]=0
+        if self.blade and not self.parked:
+            self.blade[0]+=5
+            self.offset=self.blade[0]-d.x
+
+    def ball_at(self,p):
+        return next((b for b in reversed(self.balls) if abs(p.x()-b.x)<=b.radii[0]+4 and b.top()-10<=p.y()<=b.y+3),None)
+
+    def press(self,p):
+        self.last=QPointF(p)
+        self.samples=[(time.monotonic(),QPointF(p))]
+        self.drag=self.ball_at(p)
+        if self.drag:
+            self.drag.support=-1
+            self.drag.vx=self.drag.vy=0
+        elif self.blade and self.truck_box().contains(p):
+            self.drag='truck'
+        else:
+            self.drag=Ball(p.x(),p.y(),[3])
+            self.balls.append(self.drag)
+
+    def move_object(self,p):
+        if self.drag=='truck':
+            self.blade=[p.x(),p.y()]
+            return
+        b=self.drag
+        if not b:
+            return
+        delta=p-self.last
+        if len(b.radii)==1 and self.config['mode']==0:
+            mass=((b.radii[0]-3)/12)**2*900
+            for k in range(0,int(delta.manhattanLength())+1,4):
+                x=b.x+delta.x()*k/max(1,delta.manhattanLength())
+                y=b.y+delta.y()*k/max(1,delta.manhattanLength())
+                for d in self.edges.values():
+                    if d.x<=x<d.x+d.width:
+                        i=d.index(x)
+                        if d.y-d.snow[i]-14<=y<=d.y+14:
+                            take=min(900-mass,d.snow[i]*5)
+                            d.snow[i]-=take/5
+                            mass+=take
+                            break
+            b.radii[0]=3+12*math.sqrt(mass/900)
+        b.x+=delta.x()
+        b.y+=delta.y()
+        self.last=QPointF(p)
+        self.samples.append((time.monotonic(),QPointF(p)))
+        self.samples=self.samples[-25:]
+
+    def release(self,p):
+        b=self.drag
+        self.drag=None
+        if b=='truck':
+            self.send(self.target(p),max(0,min(self.width()-1,p.x())))
+        elif b:
+            if b.radii[0]<=3:
+                self.balls.remove(b)
+                return
+            now=time.monotonic()
+            for t,old in self.samples:
+                if now-t<=.085 and len(b.radii)==1:
+                    vel=(p-old)/max(.4,(now-t)*30)
+                    speed=math.hypot(vel.x(),vel.y())
+                    if speed>3:
+                        vel*=min(1,80/speed)
+                        b.vx,b.vy,b.thrown=vel.x(),vel.y(),True
+                    break
+
+    def physics(self):
+        for b in self.balls[:]:
+            if b is self.drag or b not in self.balls:
+                continue
+            if b.support in self.edges and b.support!=0:
+                d=self.edges[b.support]
+                if b.offset<d.width:
+                    b.x=d.x+b.offset
+                    b.y=d.surface(b.x)
+                    continue
+            b.support=-1
+            b.cooldown=max(0,b.cooldown-1)
+            b.vy=min(75,b.vy+1.55)
+            r=b.radii[0]
+            steps=max(1,math.ceil(math.hypot(b.vx,b.vy)/5))
+            for _ in range(steps):
+                b.x+=b.vx/steps
+                if b.x<r or b.x>self.width()-r:
+                    b.vx*=-.4
+                    b.x=max(r,min(self.width()-r,b.x))
+                y=b.y+b.vy/steps
+                if y<2*r:
+                    y=2*r
+                    b.vy=abs(b.vy)*.3
+                line,key=self.below(b.x,b.y,y)
+                collision=False
+                for other in self.balls[:]:
+                    if other is b or other is self.drag or b.cooldown or other.cooldown:
+                        continue
+                    if b.thrown and len(other.radii)==3 and any(math.hypot(b.x-other.x,y-r-cy)<r+rr for cy,rr in other.parts()):
+                        power=min(42,math.hypot(b.vx,b.vy)*.68)
+                        self.balls.remove(other)
+                        for i,(cy,rr) in enumerate(other.parts()):
+                            vx=power*[.8,-.4,.35][i]*(-1 if b.vx<0 else 1)
+                            self.balls.append(Ball(other.x,cy+rr,[rr],vx,-power*(.4+i*.3),cooldown=25))
+                        b.vx*=-.32
+                        b.vy=-power*.25
+                        b.thrown=False
+                        b.cooldown=25
+                        collision=True
+                        break
+                    if len(other.radii)+len(b.radii)<=3 and other.radii[-1]>r and abs(b.x-other.x)<12 and b.vy>=0 and b.y-6<=other.top()<=y+5:
+                        other.radii.extend(b.radii)
+                        self.balls.remove(b)
+                        collision=True
+                        break
+                if collision:
+                    break
+                if key is not None and b.vy>=0:
+                    b.y=line
+                    b.vx*=.55
+                    if len(b.radii)==1 and b.vy>7:
+                        b.vy=-min(11,b.vy*.29)
+                    else:
+                        if len(b.radii)==3 and b.vy>5:
+                            d=self.edges[key]
+                            i=d.index(b.x)
+                            for j in range(max(0,i-3),min(len(d.snow),i+4)):
+                                if d.snow[j]:
+                                    self.scatter(d.x+j*5,line-3,d.snow[j],j-i)
+                                    d.snow[j]=0
+                        b.vy=0
+                        if abs(b.vx)<.8:
+                            b.vx=0
+                            b.support=key
+                            b.offset=b.x-self.edges[key].x
+                            b.thrown=False
+                    break
+                b.y=min(self.height(),y)
+
+    def step(self):
+        self.tick+=1
+        self.push()
+        self.physics()
+        mode=self.config['mode']
+        count=int(self.width()*self.height()/4100*[.45,1,2.4][self.config['amount']]*[1,1,1.5,.4,.5,.3,.06,.06,.04,0][mode])
+        fresh=not self.flakes
+        for _ in range(count-len(self.flakes)):
+            self.flakes.append([rand(0,self.width()),rand(0,self.height()) if fresh else -5,0,0,rand(1,3.5),0])
+        keep=[]
+        for f in self.flakes:
+            x,y,vx,vy,r,mass=f
+            wave=math.sin(self.tick*.045+r*8)
+            if mass:
+                vy=min(26,vy+.85)
+                x=max(0,min(self.width()-1,x+vx))
+                end=y+vy
+                vx*=.97
+            else:
+                x=(x+wave*.7+[.45,-1,-5,1,.6,.35,-14,.45,.25,0][mode])%self.width()
+                end=y+[.85,6,9,.85,.7,0,8,0,0,0][mode]*r+(wave if mode==5 else 0)
+            if end>y and (mass or mode in (0,3,4)):
+                line,key=self.below(x,y,end,True)
+                if key is not None:
+                    d=self.edges[key]
+                    i=d.index(x)
+                    if mass:
+                        indices=range(max(0,i-15),min(len(d.snow),i+16))
+                        j=min(indices,key=lambda j:d.snow[j]+abs(i-j))
+                        d.snow[j]+=mass
+                    else:
+                        for j in range(max(0,i-2),min(len(d.snow),i+3)):
+                            d.snow[j]=max(d.snow[j],min(11 if key else 22,d.snow[j]+r*.14*(3-abs(i-j))))
+                    continue
+            if end<=self.height()+6:
+                keep.append([x,end,vx,vy,r,mass])
+        self.flakes=keep
+        self.update()
+        if not self.drag:
+            mask=QRegion()
+            if mode==0:
+                for d in self.edges.values():
+                    for i,h in enumerate(d.snow):
+                        if h>=1:
+                            mask|=QRegion(int(d.x+i*5),int(d.y-h),5,math.ceil(h))
+            for b in self.balls:
+                mask|=QRegion(int(b.x-b.radii[0]-3),int(b.top()-10),int(2*b.radii[0]+6),int(b.y-b.top()+13))
+            if self.blade:
+                mask|=QRegion(self.truck_box().toRect())
+            if mask.isEmpty():
+                self.input.hide()
+            else:
+                self.input.setMask(mask)
+                if not self.input.isVisible():
+                    self.input.show()
+
+    def paintEvent(self,event):
+        p=QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(),Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.setRenderHint(QPainter.Antialiasing)
+        mode=self.config['mode']
+        color=QColor({3:'#ff9b30',4:'#ffa2c9',5:'#ffef69'}.get(mode,'white'))
+        def dot(x,y,r,c):
+            p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawEllipse(QPointF(x,y),r,r)
+        p.save()
+        region=QRegion(self.rect())
+        for key,d in self.edges.items():
+            p.setClipRegion(region)
+            if any(d.snow):
+                upper=[]
+                lower=[]
+                for i,h in enumerate(d.snow):
+                    x=d.x+i*5
+                    y=d.surface(x)
+                    hs=d.snow[max(0,i-2):i+3]
+                    upper.append(QPointF(x,y-sum(hs)/len(hs)))
+                    lower.append(QPointF(x,y))
+                p.setPen(Qt.NoPen)
+                p.setBrush(color)
+                p.drawPolygon(QPolygonF(upper+lower[::-1]))
+            if key and self.config['lights']:
+                for j in range(12,d.width,26):
+                    dot(d.x+j,d.y+6+3*math.sin(j),3.7,QColor(['#ff4054','#ffd22d','#31ffaa','#5aefff'][(j//26)%4]))
+            if key:
+                region-=QRegion(int(d.x),int(d.y),d.width,d.height)
+        p.restore()
+        for x,y,vx,vy,r,m in self.flakes:
+            if mode in (1,2,6):
+                p.setPen(QPen(QColor(220,237,255,170),1.3))
+                p.drawLine(QPointF(x,y),QPointF(x+(32 if mode==6 else 5),y-6*r))
+            elif mode in (7,8):
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255,255,255,14))
+                p.drawEllipse(QPointF(x,y),r*65,r*15)
+            else:
+                dot(x,y,r,color)
+        for b in self.balls:
+            for cy,r in b.parts():
+                grad=QRadialGradient(QPointF(b.x-r*.3,cy-r*.4),r*1.5)
+                grad.setColorAt(0,Qt.white)
+                grad.setColorAt(.55,QColor('#f6fcff'))
+                grad.setColorAt(1,QColor('#82bfe6'))
+                dot(b.x,cy,r,grad)
+            if len(b.radii)==3:
+                p.save()
+                p.translate(b.x,cy)
+                p.scale(r/10,r/10)
+                for x in (-4,4):
+                    dot(x,-2,1.4,QColor('#102039'))
+                p.setBrush(QColor('orange'))
+                p.drawPolygon(QPolygonF([QPointF(0,-1),QPointF(8,2),QPointF(0,3)]))
+                for i in range(-2,3):
+                    dot(i*1.5,6-i*i*.4,.65,QColor('black'))
+                p.setBrush(QColor('#ef233c'))
+                p.drawRoundedRect(QRectF(-11,7,22,5),2,2)
+                p.drawRoundedRect(QRectF(5,9,5,12),2,2)
+                p.drawPolygon(QPolygonF([QPointF(-10,-7),QPointF(4,-21),QPointF(15,-13),QPointF(10,-7)]))
+                dot(15,-13,3,Qt.white)
+                p.setBrush(Qt.white)
+                p.drawRoundedRect(QRectF(-11,-10,22,4),2,2)
+                p.restore()
+        if self.blade:
+            x,y=self.blade
+            if self.drag=='truck':
+                d=self.edges[self.target(QPointF(x,y))]
+                p.setPen(QPen(QColor('cyan'),3))
+                p.drawLine(QPointF(x,d.y-2),QPointF(d.x+d.width,d.y-2))
+            if self.load:
+                p.setBrush(color)
+                p.setPen(Qt.NoPen)
+                r=min(50,math.sqrt(self.load*4))
+                p.drawChord(QRectF(x-8,y-r,2*r,2*r),0,180*16)
+            p.drawPixmap(self.truck_box(),self.truck,QRectF(self.truck.rect()))
+        p.end()
+
+
+def test(scene,fixture):
+    assert not scene.truck.isNull()
+    assert any(row[0]==int(fixture.winId()) for row in frames(True)), 'native window missing'
+    scene.edges[1]=Ridge(100,160,300,120)
+    scene.edges[2]=Ridge(230,340,350,120)
+    scene.edges[1].snow=[7.]*60
+    scene.send(1,200)
+    for _ in range(45):
+        scene.push()
+    assert scene.parked and scene.edges[1].snow[:20]==[7.]*20
+    scene.config['mode']=9
+    for _ in range(80):
+        scene.step()
+    assert abs(sum(scene.edges[2].snow)-280)<.001
+    scene.reset()
+    scene.config['mode']=0
+    scene.edges[1]=Ridge(100,240,520,120)
+    scene.edges[1].snow=[8.]*104
+    scene.press(QPointF(130,236))
+    scene.move_object(QPointF(270,236))
+    assert scene.drag.radii[0]==15
+    scene.release(QPointF(270,236))
+    scene.balls=[Ball(350,240,[15]),Ball(350,213,[10])]
+    scene.physics()
+    scene.balls.append(Ball(350,195,[6]))
+    scene.physics()
+    assert len(scene.balls)==1 and len(scene.balls[0].radii)==3
+    scene.balls.append(Ball(305,220,[6],65,0,thrown=True))
+    scene.physics()
+    assert len(scene.balls)==4
+    for _ in range(15):
+        scene.step()
+    scene.grab()
+    scene.input.grab()
+    Path('passed.txt').write_text('Native window, plow, snow transfer, rolling, stacking, impact and drawing passed')
+
+
+def main():
+    app=QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    if sys.platform.startswith('linux') and not TEST and (app.platformName()!='xcb' or os.getenv('XDG_SESSION_TYPE')=='wayland'):
+        QMessageBox.information(None,'Flurry','Please sign into an X11 session with compositing enabled.')
+        return 1
+    settings=QSettings('Flurry','Desktop')
+    config={'mode':0,'amount':1,'lights':False}
+    if not TEST:
+        for k,v in config.items():
+            config[k]=settings.value(k,v,type=type(v))
+    scenes=[Scene(s,config) for s in app.screens()]
+    for scene in scenes:
+        scene.show()
+    if TEST:
+        fixture=QWidget()
+        fixture.setWindowTitle('Flurry test window')
+        fixture.resize(360,200)
+        fixture.show()
+        def verify():
+            try:
+                test(scenes[0],fixture)
+            except Exception:
+                import traceback
+                Path('passed.txt').write_text(traceback.format_exc())
+                traceback.print_exc()
+                app.exit(1)
+            else:
+                app.exit(0)
+        QTimer.singleShot(900,verify)
+        return app.exec()
+    icon=QIcon(str(ROOT/'Icon.png' if getattr(sys,'frozen',False) else ROOT/'Artwork/Icon.png'))
+    tray=QSystemTrayIcon(icon)
+    menu=QMenu()
+    pause=menu.addAction('Pause Flurry')
+    pause.setCheckable(True)
+    def toggle(value):
+        for s in scenes:
+            s.setVisible(not value)
+            s.input.hide()
+    pause.toggled.connect(toggle)
+    def change(k,value):
+        config[k]=value
+        settings.setValue(k,value)
+        if k=='mode':
+            for s in scenes:
+                s.reset()
+    for title,key,items in [('Weather','mode',MODES),('Intensity','amount',['Light','Cozy','Heavy'])]:
+        sub=menu.addMenu(title)
+        group=QActionGroup(sub)
+        for i,name in enumerate(items):
+            action=sub.addAction(name)
+            group.addAction(action)
+            action.setCheckable(True)
+            action.setChecked(config[key]==i)
+            action.triggered.connect(lambda checked,k=key,n=i:change(k,n))
+    lights=menu.addAction('Window Lights')
+    lights.setCheckable(True)
+    lights.setChecked(config['lights'])
+    lights.toggled.connect(lambda on:change('lights',on))
+    menu.addAction('Send Snowplow',lambda:[s.send() for s in scenes])
+    menu.addAction('Clear Drifts',lambda:[s.reset() for s in scenes])
+    menu.addAction('Remove All Snowballs & Snowmen',lambda:[s.balls.clear() for s in scenes])
+    menu.addSeparator()
+    menu.addAction('Quit Flurry',app.quit)
+    tray.setContextMenu(menu)
+    tray.setToolTip('Flurry')
+    tray.show()
+    if not tray.isSystemTrayAvailable():
+        menu.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        menu.setWindowTitle('Flurry')
+        menu.show()
+        menu.aboutToHide.connect(app.quit)
+    def step():
+        if pause.isChecked():
+            return
+        rows=frames() if scenes[0].tick%4==0 else None
+        for s in scenes:
+            if rows is not None:
+                s.sync(rows)
+            s.step()
+    timer=QTimer()
+    timer.timeout.connect(step)
+    timer.start(33)
+    return app.exec()
+
+
+if __name__=='__main__':
+    sys.exit(main())

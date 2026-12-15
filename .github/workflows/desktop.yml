@@ -1,0 +1,51 @@
+name: Desktop
+on:
+  workflow_dispatch:
+  push:
+    paths: ['desktop/**', '.github/workflows/desktop.yml', 'Resources/Plow.png', 'Artwork/Icon.png']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: Linux-X11-x64
+          - os: windows-2022
+            platform: Windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: desktop/requirements.txt
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb openbox libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
+      - run: python -m pip install -r desktop/requirements.txt pyinstaller==6.16.0 pillow
+      - run: python -m PyInstaller --noconfirm --windowed --onedir --name Flurry --icon Artwork/Icon.png --add-data "Resources/Plow.png:." --add-data "Artwork/Icon.png:." desktop/flurry.py
+      - name: Test Windows bundle
+        if: runner.os == 'Windows'
+        run: |
+          $p = Start-Process -FilePath ./dist/Flurry/Flurry.exe -ArgumentList '--test' -PassThru -Wait
+          Get-Content passed.txt; if ($p.ExitCode -ne 0 -or !(Test-Path 'passed.txt')) { throw 'Test failed' }
+          Get-Content passed.txt
+          Compress-Archive -Path dist/Flurry -DestinationPath Flurry-Windows-x64.zip
+      - name: Test Linux bundle
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a sh -c 'openbox & sleep 1; dist/Flurry/Flurry --test'
+          cat passed.txt
+          tar -C dist -czf Flurry-Linux-X11-x64.tar.gz Flurry
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: Flurry-${{ matrix.platform }}.*
+          compression-level: 0
+          if-no-files-found: error
