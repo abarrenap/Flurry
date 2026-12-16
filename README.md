@@ -10,7 +10,7 @@ Choose an archive from [GitHub Releases](https://github.com/abarrenap/Flurry/rel
 
 | Platform | Archive | Getting started |
 | --- | --- | --- |
-| Windows x64 | `Flurry-Windows-x64.exe` | Double-click the standalone executable. No installation or extraction is required. Right-click the tray icon for controls, or click Pip on the desktop to open Pip's Perch. |
+| Windows x64 | `Flurry-Windows-x64.exe` | Double-click the standalone executable. No installation or extraction is required. Right-click the tray icon for controls, or click Pip on the desktop to open the same menu next to him. |
 | Linux x86-64 | `Flurry-Linux-X11-x64.tar.gz` | Use an X11 session with compositing and an EWMH window manager. Extract the archive and run `./Flurry/Flurry`. |
 | macOS Apple silicon | `Flurry-macOS-arm64.zip` | Extract and move Flurry.app into Applications. Open the snowflake in the menu bar. |
 
@@ -34,14 +34,14 @@ The desktop ports approximate window corners. The **Flakes behind windows** swit
 
 Pip is a tiny great tit (carbonero común), about 34 pixels tall, who lives on your desktop. He is the friendly face of Flurry and the fastest way to control the app. He sits side-on when perched and is seen from behind when flying; he never faces you head-on.
 
-- **Click Pip** to open **Pip's Perch**. Change the weather, set intensity, find your city, match real weather, switch window lights, put flakes behind windows, turn on **Calm mode**, pause Flurry or quit. You can also send the snowplow, clear drifts, remove snowballs and snowmen, and remove Pip from the desktop.
+- **Click Pip** to open the Flurry menu next to him. It is the same menu as the tray icon: change the weather, set intensity, find your city, match real weather, switch window lights, put flakes behind windows, turn on **Calm mode**, pause Flurry or quit. You can also send the snowplow, clear drifts, remove snowballs and snowmen, and hide Pip from the desktop.
 - **He hops and flies.** Pip gives two to four quick hops at a time on the snow along the bottom of the screen or on the edge of an open window, then rests, pecks, preens or chirps. Every few seconds he flies to another window edge or down to the snow, leaving tiny footprints when he lands on snow. If you close the window he is perched on, he flies down to the snow. There is no branch or perch window: Pip lives directly on your desktop.
-- **Grab Pip and throw him.** Drag him with the mouse. A short click opens Pip's Perch; a real drag picks him up and throws him with your motion. He lands on window edges or on the snow, gets dizzy when he hits the ground hard and then shakes it off.
+- **Grab Pip and throw him.** Drag him with the mouse. A short click opens the Flurry menu; a real drag picks him up and throws him with your motion. He lands on window edges or on the snow, gets dizzy when he hits the ground hard and then shakes it off.
 - **He changes outfit with the weather.** In snow he wears a red beanie and scarf, in rain a yellow raincoat hood, in a storm a blue hooded cape, with falling leaves an autumn leaf, with petals a pink flower, with fireflies two glowing lanterns, with meteors a star nightcap, in fog a teal scarf, with clouds a little cloud puff and in clear skies sunglasses. If it is cold he adds a scarf to outfits that have none. He blinks, hops and chirps.
 - **He reacts to real snowballs.** Roll a snowball or throw one in Flurry's snow and hit him: the bird is knocked off, tumbles, gets up after a moment and hops or flies away. Pip does not roll snowballs or build snowmen, and his panel has no snowball or snowman buttons; Flurry's own snow, balls and snowmen work as before.
-- **Calm mode** turns off his automatic hops and flights: he only rests, pecks, preens and chirps. Turn it on in **Pip's Perch** or from **Calm Mode** in the tray menu.
-- **Removing Pip.** Choose **Remove Pip from desktop** in **Pip's Perch**, or untick **Pip on Desktop** in the tray menu. Pip disappears without leaving any window behind; tick **Pip on Desktop** again to bring him back on the snow.
-- **Left-click the tray icon** or choose **Open Pip's Perch** for the same controls. Turn off his weather announcements with **Pip Notices**.
+- **Calm mode** turns off his automatic hops and flights: he only rests, pecks, preens and chirps. Turn it on in the Flurry menu.
+- **Removing Pip.** Untick **Pip on desktop** in the Flurry menu. Pip disappears without leaving any window behind; tick **Pip on desktop** again to bring him back on the snow.
+- **Left-click the tray icon** opens the same Flurry menu. Turn off his weather announcements with **Pip notices**.
 
 ## Run from source on Windows or Linux
 

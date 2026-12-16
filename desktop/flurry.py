@@ -3428,7 +3428,6 @@ def main():
         config['match']=False
         settings.setValue('match',False)
     service=WeatherService(app)
-    pip_panel=None
     actor=None
     tit=None
     weather_now={'temperature': None}
@@ -3500,7 +3499,7 @@ def main():
     """)
     panel=QWidget()
     panel.setObjectName('panel')
-    panel.setFixedSize(336,746)
+    panel.setFixedSize(336,700)
     holder=QWidgetAction(menu)
     holder.setDefaultWidget(panel)
     menu.addAction(holder)
@@ -3563,7 +3562,7 @@ def main():
     weather=label('',31,69,178,38,'font-size:25px; font-weight:700; color:white')
     picker=button('Weather  ▾',31,116,100,29,'weather')
     options=QWidget(panel)
-    options.setGeometry(0,51,336,695)
+    options.setGeometry(0,51,336,649)
     options.setStyleSheet('QWidget#weatherOptions {background:#101d31}')
     options.setObjectName('weatherOptions')
     options.hide()
@@ -3632,7 +3631,7 @@ def main():
         control=Switch(title,panel)
         control.setObjectName('switch')
         control.setCursor(Qt.PointingHandCursor)
-        control.setGeometry(16,632+34*i,304,32)
+        control.setGeometry(16,590+34*i,304,32)
         control.setCheckable(True)
         control.setChecked(bool(config.get(k, True)))
         switches[k]=control
@@ -3652,14 +3651,13 @@ def main():
     button('Clear balls && snowmen',135,427,185,29,'secondary').clicked.connect(lambda:[s.balls.clear() for s in scenes])
     button('Quit Flurry',225,461,95,28,'subtle').clicked.connect(app.quit)
     label('←  →   Double-click to drive',17,462,204,25,'font-size:11px;color:#99b6d6')
-    divider(496)
-    label('PIP & LIVE WEATHER',18,505,300,16,'font-size:10px;font-weight:700;letter-spacing:1px;color:#99b6d6')
-    open_pip=button("Open Pip's Perch",16,525,304,34,'secondary')
-    live_btn=button('Match real weather',16,563,148,32,'secondary')
+    divider(492)
+    label('PIP & LIVE WEATHER',18,501,300,16,'font-size:10px;font-weight:700;letter-spacing:1px;color:#99b6d6')
+    live_btn=button('Match real weather',16,521,148,32,'secondary')
     live_btn.setCheckable(True)
     live_btn.setChecked(bool(config.get('match')))
-    city_btn=button('Set city...',170,563,150,32,'secondary')
-    status_label=label('Live: off',16,600,304,28,'font-size:11px;color:#99b6d6')
+    city_btn=button('Set city...',170,521,150,32,'secondary')
+    status_label=label('Live: off',16,558,304,26,'font-size:11px;color:#99b6d6')
     status_label.setWordWrap(True)
     weather_toggle=live_btn
     status_action=status_label
@@ -3792,25 +3790,6 @@ def main():
         if actor is not None and config.get('mascot', True):
             actor.say(text, seconds)
 
-    def pip_flags():
-        return {'match': bool(config.get('match')), 'lights': bool(config.get('lights')),
-                'behind': bool(config.get('behind')), 'mascot': bool(config.get('mascot', True)),
-                'calm': bool(config.get('calm', False)), 'pause': bool(pause.isChecked())}
-
-    def pip_status():
-        if pause.isChecked():
-            return 'Paused. Flurry sleeps; Pip keeps you company.'
-        if config.get('match') and place is not None:
-            text=status_action.text()
-            if text.startswith('Live: '):
-                text=text[6:]
-            if text and text!='off':
-                return 'Live weather \u00b7 '+text
-            return 'Live weather \u00b7 '+place.get('name','')
-        if config.get('match'):
-            return 'Live weather is on. Set a city to start.'
-        return 'Manual \u00b7 %s \u00b7 %s' % (MODES[config['mode']], ['Light','Cozy','Heavy'][config['amount']])
-
     def refresh_pip():
         if TEST or not tray_ready:
             return
@@ -3821,17 +3800,35 @@ def main():
         hot=temp is not None and temp>=28
         if actor is not None:
             actor.set_env(mode,cold,hot,bool(config.get('calm', False)),pause.isChecked())
-        if pip_panel is not None:
-            pip_panel.set_state(mode,amount,pip_flags(),pip_status(),place.get('name','') if place else '')
+
+    def show_menu_near(anchor):
+        w=panel.width()+2
+        h=panel.height()+2
+        r=anchor.anchor_rect() if hasattr(anchor,'anchor_rect') else anchor.frameGeometry()
+        center=r.center()
+        screen=app.screenAt(QPoint(int(center.x()),int(center.y()))) or app.primaryScreen()
+        geo=screen.availableGeometry()
+        x=int(center.x())-w//2
+        y=int(r.top())-h-6
+        if y<geo.top():
+            y=int(r.bottom())+8
+        x=max(geo.left(),min(geo.right()-w+1,x))
+        y=max(geo.top(),min(geo.bottom()-h+1,y))
+        menu.popup(QPoint(x,y))
 
     def pip_toggle(anchor=None):
-        if pip_panel is None or tit is None:
-            return
-        if pip_panel.isVisible():
-            pip_panel.hide()
+        if TEST or tit is None:
             return
         refresh_pip()
-        pip_panel.show_for(tit if anchor is None else anchor)
+        if persistent:
+            menu.show()
+            menu.raise_()
+            tit.raise_()
+            return
+        if menu.isVisible():
+            menu.hide()
+            return
+        show_menu_near(tit if anchor is None else anchor)
 
     def set_bird(on):
         on=bool(on)
@@ -3843,8 +3840,6 @@ def main():
             bird_action.setChecked(on)
             bird_action.blockSignals(False)
         if not TEST and actor is not None and tit is not None:
-            if pip_panel is not None and pip_panel.isVisible():
-                pip_panel.hide()
             if on:
                 actor.reset_to_ground()
                 tit.show()
@@ -3854,29 +3849,9 @@ def main():
                 tit.hide()
         refresh_pip()
 
-    def pip_set_mode(i):
-        i=int(i)
-        if config.get('match'):
-            stop_matching()
-        if i!=config['mode']:
-            change('mode',i)
-            pip_say(MODE_LINES.get(i, MODES[i]), 7.0)
-        show_weather(i)
-        refresh_pip()
-
-    def pip_set_amount(i):
-        i=int(i)
-        change('amount',i)
-        b=amounts.button(i)
-        if b is not None:
-            b.setChecked(True)
-        refresh_pip()
-
     def pip_set_flag(key,on):
         on=bool(on)
         if key=='match':
-            if on and place is None and pip_panel is not None:
-                pip_panel.hide()
             if weather_toggle.isChecked()!=on:
                 weather_toggle.setChecked(on)
             elif on:
@@ -3906,53 +3881,7 @@ def main():
             pause.setChecked(on)
         refresh_pip()
 
-    def pip_action(name):
-        if pip_panel is not None:
-            pip_panel.hide()
-        if name=='plow':
-            for s in scenes:
-                s.send()
-        elif name=='clear':
-            for s in scenes:
-                s.reset()
-        elif name=='remove':
-            for s in scenes:
-                s.balls.clear()
-        elif name=='quit':
-            app.quit()
-        refresh_pip()
-
-    def pip_set_city():
-        if pip_panel is not None:
-            pip_panel.hide()
-        pick_place()
-        refresh_pip()
-
-    def pip_refresh():
-        if place is None:
-            if pip_panel is not None:
-                pip_panel.hide()
-            pick_place()
-        else:
-            if not config.get('match'):
-                set_matching(True)
-            else:
-                refresh_live()
-            sync_weather_toggle()
-        refresh_pip()
-
-    def sync_weather_toggle():
-        if weather_toggle is not None:
-            weather_toggle.blockSignals(True)
-            weather_toggle.setChecked(bool(config.get('match')))
-            weather_toggle.blockSignals(False)
-
-    pip_handlers={'set_mode': pip_set_mode, 'set_amount': pip_set_amount,
-                  'set_flag': pip_set_flag, 'set_city': pip_set_city, 'refresh': pip_refresh,
-                  'action': pip_action, 'hide_bird': lambda: set_bird(False),
-                  'closed': lambda: None}
     if not TEST:
-        pip_panel=PipPanel(pip_handlers)
         actor=TitActor(world)
         world.actor=actor
         tit=TitWindow(actor)
@@ -3971,12 +3900,6 @@ def main():
     mascot_action.toggled.connect(set_mascot)
     calm_action.toggled.connect(lambda on: pip_set_flag('calm', on))
     bird_action.toggled.connect(set_bird)
-    def open_perch():
-        if not persistent:
-            menu.hide()
-        pip_toggle()
-    open_pip.clicked.connect(open_perch)
-
     tray_ready=True
     options.raise_()
     menu.aboutToHide.connect(options.hide)
