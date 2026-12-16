@@ -56,15 +56,30 @@ if sys.platform == 'win32':
         return rows
 elif sys.platform == 'darwin':
     import Quartz as cg
+    from AppKit import NSRunningApplication
+    from functools import lru_cache
+
+    @lru_cache(maxsize=256)
+    def notification_owner(pid):
+        app=NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        return bool(app and str(app.bundleIdentifier()).lower().startswith('com.apple.notificationcenter'))
 
     def monitors():
         return []
 
-    def frames(include_self=False):
+    def frames(include_self=False,notifications=None):
         # WindowServer and Qt both give top-left positions in points on macOS.
         flags = cg.kCGWindowListOptionOnScreenOnly | cg.kCGWindowListExcludeDesktopElements
         rows = []
         for info in cg.CGWindowListCopyWindowInfo(flags, cg.kCGNullWindowID) or []:
+            pid=info.get('kCGWindowOwnerPID',0)
+            owner=str(info.get('kCGWindowOwnerName','')).lower().replace(' ','')
+            if owner.startswith('notificationcenter') or (pid and notification_owner(pid)):
+                if notifications is not None and info.get('kCGWindowAlpha',1)>0:
+                    box=info['kCGWindowBounds']
+                    if box['Width']>=80 and box['Height']>=28:
+                        notifications.append(tuple(float(box[k]) for k in ('X','Y','Width','Height')))
+                continue
             if info.get('kCGWindowLayer') != 0:
                 continue
             if not include_self and info.get('kCGWindowOwnerPID') == os.getpid():

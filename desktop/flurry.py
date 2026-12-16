@@ -1151,6 +1151,7 @@ class Scene(QWidget):
         self.setGeometry(screen.geometry())
         self.screen = screen
         self.config = config
+        self.notifications=QRegion()
         self.input = Input(self)
         self.truck = QPixmap(str(ROOT/'Plow.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Plow.png'))
         self.penguin=QPixmap(str(ROOT/'Penguin.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Penguin.png'))
@@ -1239,6 +1240,17 @@ class Scene(QWidget):
         n = min(90,max(1,math.ceil(mass/3)))
         for _ in range(n):
             self.flakes.append([x,y,rand(-1,1)+speed,rand(-3,1),rand(1,3),mass/n])
+
+    def sync_notifications(self,boxes):
+        area=QRegion()
+        origin=self.screen.geometry().topLeft()
+        for x,y,w,h in boxes:
+            rect=QRectF(x-origin.x(),y-origin.y(),w,h).toAlignedRect()
+            area|=rect.adjusted(-4,-4,4,4).intersected(self.rect())
+        if area!=self.notifications:
+            self.notifications=area
+            self._mask_sig=None
+            self.update()
 
     def sync(self, rows):
         edges = {}
@@ -2620,7 +2632,7 @@ class Scene(QWidget):
             mask|=QRegion(bird.box().toAlignedRect())
         if self.blade:
             mask|=self.truck_box().toAlignedRect()
-        return mask.intersected(QRegion(self.rect()))
+        return mask.intersected(QRegion(self.rect())).subtracted(self.notifications)
 
     def update_input_mask(self):
         if self.drag:
@@ -2839,6 +2851,11 @@ class Scene(QWidget):
                 p.scale(-1,1)
             p.drawPixmap(QRectF(x-108,y-58,116,58),self.truck,QRectF(self.truck.rect()))
             p.restore()
+        # Clear after every effect, including those that reset the painter clip.
+        if not self.notifications.isEmpty():
+            p.setClipRegion(self.notifications)
+            p.setCompositionMode(QPainter.CompositionMode_Clear)
+            p.fillRect(self.rect(),Qt.transparent)
         p.end()
 
 
@@ -3878,6 +3895,13 @@ def test(scene,fixture):
     assert sample(350,155).alpha()==255
     scene.config['lights']=True
     assert sample(70,107).alpha()>0
+    origin=scene.screen.geometry().topLeft()
+    scene.sync_notifications([(origin.x()+55,origin.y()+85,120,70)])
+    assert sample(70,107).alpha()==0 and sample(90,95).alpha()==0
+    assert not scene.build_mask().contains(QPoint(90,95))
+    assert sample(350,155).alpha()==255
+    scene.sync_notifications([])
+    assert sample(70,107).alpha()>0 and scene.build_mask().contains(QPoint(90,95))
     scene.config['lights']=False
     scene.ledge_hits=0
     scene.flakes=[[200,88,0,0,2,0]]
@@ -4645,10 +4669,18 @@ def main():
     def step():
         if pause.isChecked() or not scenes:
             return
-        rows=frames() if scenes[0].tick%4==0 else None
+        notices=[]
+        mac=sys.platform=='darwin'
+        if mac and scenes[0].tick%2==0:
+            rows=frames(notifications=notices)
+        else:
+            rows=frames() if scenes[0].tick%4==0 else None
         for s in scenes:
             if rows is not None:
-                s.sync(rows)
+                if mac:
+                    s.sync_notifications(notices)
+                if s.tick%4==0:
+                    s.sync(rows)
             s.step()
     timer=QTimer()
     timer.timeout.connect(step)
