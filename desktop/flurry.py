@@ -9,13 +9,13 @@ import tempfile
 import json
 from pathlib import Path
 from dataclasses import dataclass, field
-from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QSettings, QLockFile
+from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QSettings, QLockFile, QSize
 from PySide6.QtGui import (QColor, QPainter, QIcon, QPixmap, QRegion, QPen, QBrush,
                             QCursor, QRadialGradient, QLinearGradient, QPolygonF,
                             QPainterPath, QActionGroup)
-from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QMessageBox,
-                                QDialog, QLabel, QLineEdit, QPushButton, QListWidget,
-                                QVBoxLayout, QHBoxLayout)
+from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QMessageBox, QWidgetAction,
+                                QPushButton, QLabel, QButtonGroup, QDialog, QLineEdit,
+                                QListWidget, QVBoxLayout, QHBoxLayout)
 from windows import frames, monitors
 from weather import (WeatherService, outlook_from_open_meteo, parse_place, parse_places,
                      place_text, forecast_url, geocode_url, REFRESH_MS, RETRY_MS)
@@ -53,7 +53,7 @@ rand = random.uniform
 TEST = '--test' in sys.argv
 FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
          Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
-DEFAULTS = {'mode': 0, 'amount': 1, 'lights': False, 'behind': False,
+DEFAULTS = {'mode': 0, 'amount': 1, 'lights': False, 'behind': False, 'penguins': True,
             'match': False, 'mascot': True, 'calm': False, 'bird': True}
 DIALOG_QSS = """
 QDialog { background-color: #101d35; }
@@ -258,6 +258,7 @@ class Ridge:
     litter: list = field(default_factory=list)
 
     def __post_init__(self):
+        self.edge_mass = {-1:0.,1:0.}
         self.snow = [0.] * math.ceil(self.width/5)
 
     def index(self, x):
@@ -997,6 +998,22 @@ def draw_litter(p, d):
         p.restore()
 
 
+@dataclass(eq=False)
+class Penguin:
+    x: float
+    y: float
+    support: int
+    offset: float
+    face: int
+    vx: float=0
+    vy: float=0
+    slide: int=0
+    cool: int=0
+
+    def box(self):
+        return QRectF(self.x-25,self.y-27,50,29) if self.slide else QRectF(self.x-22,self.y-41,44,43)
+
+
 class Input(QWidget):
     """Only snow and movable objects intercept clicks. Empty masks are hidden."""
     def __init__(self, scene):
@@ -1012,11 +1029,31 @@ class Input(QWidget):
         p.fillRect(event.rect(), QColor(0,0,0,1))
         p.end()
 
+    def keyPressEvent(self,e):
+        if self.scene.manual:
+            if e.key()==Qt.Key_Escape:
+                self.scene.drive(False)
+            elif e.key() in (Qt.Key_Left,Qt.Key_Right):
+                self.scene.keys.add(e.key())
+                if not e.isAutoRepeat():
+                    self.scene.steer()
+
+    def keyReleaseEvent(self,e):
+        if not e.isAutoRepeat():
+            self.scene.keys.discard(e.key())
+
+    def focusOutEvent(self,e):
+        self.scene.keys.clear()
+        super().focusOutEvent(e)
+
     def mousePressEvent(self, e):
         if e.button()==Qt.LeftButton:
             self.scene.press(e.position())
 
     def mouseDoubleClickEvent(self, e):
+        if self.scene.blade and self.scene.truck_box().contains(e.position()):
+            self.scene.drive(not self.scene.manual)
+            return
         b = self.scene.ball_at(e.position())
         if b:
             self.scene.pop_ball(b)
@@ -1040,6 +1077,12 @@ class Scene(QWidget):
         self.input = Input(self)
         self.truck = QPixmap(str(ROOT/'Plow.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Plow.png'))
         self._truck_region = self.build_truck_region()
+        self.penguin=QPixmap(str(ROOT/'Penguin.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Penguin.png'))
+        self.glide=QPixmap(str(ROOT/'Glide.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Glide.png'))
+        self.birds=[]
+        self.next_bird=0
+        self.keys=set()
+        self.manual=False
         self.tick = 0
         self.balls = []
         self.drag = None
@@ -1071,6 +1114,10 @@ class Scene(QWidget):
         return region if not region.isEmpty() else QRegion(box)
 
     def reset(self):
+        if self.manual:
+            self.drive(False)
+        self.facing=1
+        self.birds.clear()
         self.edges = {0:Ridge(0,self.height(),self.width(),0)}
         self.flakes = []
         self.clumps = []
@@ -1126,6 +1173,7 @@ class Scene(QWidget):
                 new = Ridge(x,y,w,h)
                 left_items = []
                 right_items = []
+                new.edge_mass=d.edge_mass
                 for i,m in enumerate(d.snow):
                     if m<=0:
                         continue
@@ -1152,12 +1200,17 @@ class Scene(QWidget):
             edges[key]=d
         edges[0]=self.edges[0]
         if self.blade and self.route in self.edges and self.drag!='truck':
-            old=self.edges[self.route]
             if self.route in edges:
                 d=edges[self.route]
+                if self.manual and self.offset>d.width:
+                    self.route=-1
+                    self.fall=0
+                    self.edges=edges
+                    return
                 self.blade=[d.x+(d.width if self.parked else self.offset),d.y]
             else:
                 self.route=-1
+                self.fall=0
                 self.parked=False
         self.edges=edges
 
@@ -1285,6 +1338,9 @@ class Scene(QWidget):
         return best
 
     def send(self,key=0,x=-5):
+        if self.manual:
+            self.drive(False)
+        self.facing=1
         d=self.edges[key]
         self.blade=[x,d.y]
         self.route=key
@@ -1300,40 +1356,192 @@ class Scene(QWidget):
 
     def truck_box(self):
         x,y=self.blade
-        return QRectF(x-108,y-58,116,58)
+        return QRectF(x-(108 if self.facing>0 else 8),y-58,116,58)
+
+    def drive(self,enabled):
+        self.manual=enabled
+        self.keys.clear()
+        if enabled:
+            self.parked=False
+            self.blade[0]=max(108,min(self.width()-8,self.blade[0]))
+            self.blade[1]=max(58,min(self.height(),self.blade[1]))
+            if self.route in self.edges:
+                self.offset=self.blade[0]-self.edges[self.route].x
+            self.drag=None
+            self.input.setWindowFlag(Qt.WindowDoesNotAcceptFocus,False)
+            self.input.show()
+            self.input.raise_()
+            self.input.activateWindow()
+            self.input.setFocus()
+        else:
+            self.input.setWindowFlag(Qt.WindowDoesNotAcceptFocus,True)
+            if self.blade:
+                if self.facing<0:
+                    self.blade[0]+=100
+                    self.facing=1
+                d=self.edges.get(self.route)
+                if d and d.x<=self.blade[0]<d.x+d.width:
+                    self.offset=self.blade[0]-d.x
+                else:
+                    self.route=-1
+                self.fall=0
+
+    def steer(self):
+        dx=int(Qt.Key_Right in self.keys)-int(Qt.Key_Left in self.keys)
+        if self.drag=="truck":
+            return
+        if self.route not in self.edges:
+            self.fall_truck()
+            return
+        if not dx:
+            return
+        if dx and dx!=self.facing:
+            self.blade[0]+=100*dx
+            self.facing=dx
+        self.blade[0]+=dx*5
+        left=108 if self.facing>0 else 8
+        self.blade[0]=max(left,min(self.width()-116+left,self.blade[0]))
+        x,y=self.blade
+        d=self.edges[self.route]
+        self.offset=x-d.x
+        if self.route and not d.x<=x<d.x+d.width:
+            self.route=-1
+            self.fall=0
+            self.fall_truck()
+            return
+        self.sweep_blade(d,x,y,dx)
+
+    def sweep_blade(self,d,x,y,dx):
+        i=d.index(x)
+        mass=d.snow[i]
+        d.snow[i]=0
+        for b in self.balls[:]:
+            if b is not self.drag and abs(b.x-x)<b.radii[0]+7 and y-28<=b.y<=y+12:
+                mass+=sum(math.pi*r*r/5 for r in b.radii)
+                self.balls.remove(b)
+        distance=len(d.snow)-1-i if dx>0 else i
+        if not distance:
+            if d.height:
+                mass+=d.edge_mass[dx]
+                d.edge_mass[dx]=0
+                if mass:
+                    edge=d.x+d.width+1 if dx>0 else d.x-1
+                    self.scatter(max(0,min(self.width()-1,edge)),d.y+1,mass,dx*1.3)
+            return
+        for step in range(1,distance+1):
+            if mass<=0:
+                break
+            j=i+dx*step
+            moved=min(mass,max(0,max(22,47-step*1.6)-d.snow[j]))
+            d.snow[j]+=moved
+            mass-=moved
+        if d.height:
+            d.edge_mass[dx]+=mass
+        for step in range(1,min(30,distance)):
+            j=i+dx*step
+            delta=max(0,(d.snow[j]-d.snow[j+dx]-3)*.5)
+            d.snow[j]-=delta
+            d.snow[j+dx]+=delta
+
+    def waddle(self):
+        if not self.config['penguins']:
+            self.birds.clear()
+            return
+        if len(self.birds)<3 and (not self.birds or self.tick>=self.next_bird):
+            choices=[k for k,d in self.edges.items() if d.y>=48 and min(d.x+d.width,self.width())-max(0,d.x)>90]
+            key=random.choice(choices[:-1] or choices) if not self.birds else random.choice(choices)
+            d=self.edges[key]
+            x=rand(max(d.x,0)+25,min(self.width(),d.x+d.width)-25)
+            self.birds.append(Penguin(x,d.y,key,x-d.x,random.choice([-1,1])))
+            self.next_bird=self.tick+random.randint(130,320)
+        for b in self.birds:
+            if b is self.drag:
+                continue
+            b.cool=max(0,b.cool-1)
+            d=self.edges.get(b.support)
+            if d:
+                left=max(0,d.x)+19
+                right=min(self.width(),d.x+d.width)-19
+                if left>right or d.y<42:
+                    b.support=-1
+                    continue
+                b.x=max(left,min(right,d.x+b.offset))
+                depth=d.snow[d.index(b.x)]
+                b.slide=max(0,b.slide-1) if depth>0.3 else 0
+                if depth>1 and not b.slide and random.random()<.018:
+                    b.slide=random.randint(30,65)
+                if (b.x<=left and b.face<0) or (b.x>=right and b.face>0):
+                    b.face*=-1
+                    b.slide=0
+                b.x+=b.face*(1.05+2.95*min(1,b.slide/10))
+                b.offset=b.x-d.x
+                target=d.surface(b.x)-min(depth,20)
+                b.y+=.32*(target-b.y) if b.slide and abs(target-b.y)<12 else target-b.y
+                if self.blade and not b.cool and self.truck_box().adjusted(-54,-18,54,30).contains(QPointF(b.x,b.y-10)):
+                    b.support=-1
+                    b.slide=0
+                    b.cool=40
+                    b.vx=-self.facing*6
+                    b.vy=-15
+            else:
+                b.slide=0
+                b.vy=min(32,b.vy+1)
+                b.x+=b.vx
+                b.vx*=.98
+                if b.x<18 or b.x>self.width()-18:
+                    b.vx*=-.65
+                    b.x=max(18,min(self.width()-18,b.x))
+                if b.vx:
+                    b.face=1 if b.vx>0 else -1
+                line,key=self.below(b.x,b.y,b.y+b.vy)
+                if key is not None and b.vy>=0 and line>=42:
+                    b.y=line
+                    b.support=key
+                    b.offset=b.x-self.edges[key].x
+                else:
+                    b.y=max(40,min(self.height(),b.y+b.vy))
+                    if b.y<=40:
+                        b.vy=abs(b.vy)*.4
+
+    def fall_truck(self):
+        x,y=self.blade
+        self.fall=min(32,self.fall+1.6)
+        line,key=min(((d.y,k) for k,d in self.edges.items()
+                      if k and y<d.y<self.height() and d.x<=x<d.x+d.width),
+                     default=(self.height(),0))
+        if y+self.fall<line:
+            self.blade[1]+=self.fall
+            return
+        self.blade[1]=line
+        self.route=key
+        self.offset=x-self.edges[key].x
+        self.fall=0
+        self.parked=False
 
     def push(self):
+        if self.manual:
+            self.steer()
+            return
         if not self.blade or self.parked or self.drag=='truck':
             return
         x,y=self.blade
         if self.route not in self.edges:
-            self.fall=min(32,self.fall+1.6)
-            line,key=self.below(min(self.width()-1,x),y,y+self.fall)
-            if key is not None:
-                self.send(key,x)
-            else:
-                self.blade[1]+=self.fall
+            self.fall_truck()
             return
         d=self.edges[self.route]
-        for b in self.balls[:]:
-            if b is not self.drag and x-16<=b.x<=x+8+b.radii[0] and y-28<=b.y<=y+12:
-                self.load+=sum(math.pi*r*r/5 for r in b.radii)
-                self.balls.remove(b)
         if x>=d.x+d.width:
             if self.route:
-                if self.load:
-                    self.scatter(min(self.width()-1,x+1),y+1,self.load,1.3)
+                self.sweep_blade(d,x,y,1)
                 self.parked=True
                 self.blade[0]=d.x+d.width
             elif x>self.width()+115:
                 self.blade=None
-            self.load=0
         elif x>=d.x:
             i=d.index(x)
             self.load+=d.snow[i]
-            d.snow[i]=0
             if d.litter:
                 d.litter=[l for l in d.litter if not (x-8<=d.x+l[0]<=x+18)]
+            self.sweep_blade(d,x,y,1)
         if self.blade and not self.parked:
             self.blade[0]+=5
             self.offset=self.blade[0]-d.x
@@ -1352,6 +1560,11 @@ class Scene(QWidget):
     def press(self,p):
         self.last=QPointF(p)
         self.samples=[(time.monotonic(),QPointF(p))]
+        self.drag=next((b for b in reversed(self.birds) if b.box().contains(p)),None)
+        if self.drag:
+            self.drag.support=-1
+            self.drag.slide=0
+            return
         hit=self.ball_at(p)
         if hit:
             self.drag=hit
@@ -1366,6 +1579,13 @@ class Scene(QWidget):
         elif self.blade and self.truck_box().contains(p):
             self.drag='truck'
             self.drag_goal=None
+            self.keys.clear()
+            self.truck_press=QPointF(p)
+            self.truck_origin=QPointF(*self.blade)
+            self.truck_moved=False
+            if self.manual:
+                self.input.activateWindow()
+                self.input.setFocus()
         else:
             self.drag=Ball(p.x(),p.y(),[3])
             self.balls.append(self.drag)
@@ -1376,10 +1596,21 @@ class Scene(QWidget):
 
     def move_object(self,p):
         if self.drag=='truck':
-            self.blade=[p.x(),p.y()]
-            self.last=QPointF(p)
+            if (p-self.truck_press).manhattanLength()>4:
+                self.last=QPointF(p)
+                self.truck_moved=True
+                point=self.truck_origin+p-self.truck_press
+                self.blade=[point.x(),point.y()]
             return
         b=self.drag
+        if isinstance(b,Penguin):
+            delta=p-self.last
+            b.x=max(18,min(self.width()-18,b.x+delta.x()))
+            b.y=max(40,min(self.height(),b.y+delta.y()))
+            self.last=QPointF(p)
+            self.samples.append((time.monotonic(),QPointF(p)))
+            self.samples=self.samples[-25:]
+            return
         if not isinstance(b,Ball) or b not in self.balls:
             return
         self.drag_goal=QPointF(p.x()+self.drag_grab.x(),p.y()+self.drag_grab.y())
@@ -1447,9 +1678,33 @@ class Scene(QWidget):
 
     def release(self,p):
         b=self.drag
+        b=self.drag
+        self.drag=None
+        if isinstance(b,Penguin):
+            now=time.monotonic()
+            b.vx=b.vy=0
+            b.y=max(40,min(self.height(),b.y))
+            for t,old in self.samples:
+                if now-t<.09:
+                    v=(p-old)/max(.4,(now-t)*30)
+                    factor=min(1,48/max(1,math.hypot(v.x(),v.y())))
+                    b.vx,b.vy=v.x()*factor,v.y()*factor
+                    break
+            return
         if b=='truck':
             self.drag=None
-            self.drag_goal=None
+            if not self.truck_moved:
+                return
+            if self.manual:
+                self.route=self.target(p)
+                self.fall=0
+                d=self.edges[self.route]
+                left=108 if self.facing>0 else 8
+                self.blade=[max(left,min(self.width()-116+left,p.x())),d.y]
+                self.offset=self.blade[0]-d.x
+                self.input.activateWindow()
+                self.input.setFocus()
+                return
             self.send(self.target(p),max(0,min(self.width()-1,p.x())))
             return
         self._follow_drag()
@@ -2112,7 +2367,7 @@ class Scene(QWidget):
         return bool(self.flakes or self.clumps or self.pops or self.prints or self.rain or self.splashes
                     or self.leaves or self.petals or self.fireflies or self.meteors or self.fog
                     or self.debris or self.bolt is not None or self.flash > 0.01 or self.wind > 0.02
-                    or any(v > 0.03 for v in self.wet.values()))
+                    or any(v > 0.03 for v in self.wet.values()) or bool(self.birds))
 
     def step(self):
         self.tick+=1
@@ -2134,6 +2389,7 @@ class Scene(QWidget):
         self.pointer=position
         self.push()
         self.physics()
+        self.waddle()
         self.avalanche()
         self.update_clumps()
         self._step_weather(mode)
@@ -2154,6 +2410,7 @@ class Scene(QWidget):
                 tuple((round(b.x,2),round(b.y,2),b.seed,tuple(b.radii),round(b.squash,3)) for b in self.balls),
                 None if self.blade is None else (self.blade[0],self.blade[1]),
                 self.load,self.drag=='truck',
+                tuple((round(b.x,1),round(b.y,1),b.slide) for b in self.birds),
                 tuple((round(c.x,1),round(c.y,1),round(c.r,1)) for c in self.clumps),
                 tuple((round(p[0],1),round(p[1],1),p[2]) for p in self.pops),
                 tuple((k,round(v,2)) for k,v in sorted(self.wet.items())))
@@ -2165,6 +2422,7 @@ class Scene(QWidget):
                         tuple((int(d.y-h),math.ceil(h)) if h>=1 else None for h in d.snow))
                        for key,d in self.edges.items())
         return (self.config['mode']==0,snow,tuple(ball_shapes(b) for b in self.balls),
+                tuple(b.box().toAlignedRect().getRect() for b in self.birds),
                 None if not self.blade else (int(self.blade[0]),int(self.blade[1])))
 
     def build_mask(self):
@@ -2196,6 +2454,8 @@ class Scene(QWidget):
         for b in self.balls:
             for x,y,w,h,ellipse in ball_shapes(b):
                 mask|=QRegion(QRect(x,y,w,h),QRegion.Ellipse if ellipse else QRegion.Rectangle)
+        for bird in self.birds:
+            mask|=QRegion(bird.box().toAlignedRect())
         if self.blade:
             mask|=self._truck_region.translated(int(self.blade[0])-108,int(self.blade[1])-58)
         return mask.intersected(QRegion(self.rect()))
@@ -2369,18 +2629,39 @@ class Scene(QWidget):
                 p.drawRect(self.rect())
             if self.bolt is not None:
                 self._paint_bolt(p)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        for bird in self.birds:
+            p.save()
+            beat=math.sin(self.tick*.52+bird.offset*.025)
+            p.translate(bird.x,bird.y)
+            p.scale(bird.face,1)
+            if bird.slide:
+                for i in range(4):
+                    t=(self.tick*.085+i*.25)%1
+                    dot(-13-t*17,-2-5*math.sin(math.pi*t),1.5-t,QColor(232,249,255,190))
+                p.drawPixmap(QRectF(-25,-26,50,28),self.glide,QRectF(self.glide.rect()))
+                p.restore()
+                continue
+            elif bird.support!=-1:
+                p.translate(0,-abs(beat)*2)
+                p.rotate(beat*7)
+            else:
+                p.rotate(max(-35,min(35,bird.vy*1.5)))
+            p.drawPixmap(QRectF(-18,-40,36,40),self.penguin,QRectF(self.penguin.rect()))
+            p.restore()
         if self.blade:
             x,y=self.blade
             if self.drag=='truck':
-                d=self.edges[self.target(QPointF(x,y))]
+                point=self.last
+                d=self.edges[self.target(point)]
                 p.setPen(QPen(QColor('cyan'),3))
-                p.drawLine(QPointF(x,d.y-2),QPointF(d.x+d.width,d.y-2))
-            if self.load:
-                p.setBrush(color)
-                p.setPen(Qt.NoPen)
-                r=min(50,math.sqrt(self.load*4))
-                p.drawChord(QRectF(x-8,y-r,2*r,2*r),0,180*16)
-            p.drawPixmap(self.truck_box(),self.truck,QRectF(self.truck.rect()))
+                p.drawLine(QPointF(point.x(),d.y-2),QPointF(d.x+d.width if self.facing>0 else d.x,d.y-2))
+            p.save()
+            if self.facing<0:
+                p.translate(2*x,0)
+                p.scale(-1,1)
+            p.drawPixmap(QRectF(x-108,y-58,116,58),self.truck,QRectF(self.truck.rect()))
+            p.restore()
         p.end()
 
 
@@ -2530,6 +2811,7 @@ def test(scene,fixture):
     assert not scene.truck.isNull()
     assert any(row[0]==int(fixture.winId()) for row in frames(True)), 'native window missing'
     scene.reset()
+    assert not scene.penguin.isNull()
     scene.edges[1]=Ridge(100,160,300,120)
     scene.edges[2]=Ridge(230,340,350,120)
     scene.edges[1].snow=[7.]*60
@@ -2571,19 +2853,64 @@ def test(scene,fixture):
         scene.flakes=[]
         scene.step()
         assert not scene.grab().isNull()
+    scene.reset()
+    scene.edges[8]=Ridge(50,200,600,100)
+    scene.edges[8].snow=[7.]*120
+    bird=Penguin(250,193,8,200,1,slide=35)
+    scene.birds=[bird]
+    scene.waddle()
+    assert bird.x==254 and not scene.glide.isNull()
+    scene.grab()
+    scene.send(8,230)
+    scene.waddle()
+    assert bird.vy<0 and bird.support==-1
+    scene.press(QPointF(bird.x,bird.y-12))
+    scene.move_object(QPointF(400,130))
+    scene.release(QPointF(400,130))
+    assert bird.vx>0
+    from PySide6.QtGui import QMouseEvent, QKeyEvent
+    from PySide6.QtCore import QEvent
+    def double_click():
+        point=scene.truck_box().center()
+        scene.input.mouseDoubleClickEvent(QMouseEvent(QEvent.MouseButtonDblClick,point,point,Qt.LeftButton,Qt.LeftButton,Qt.NoModifier))
+    double_click()
+    assert scene.manual
+    scene.input.keyPressEvent(QKeyEvent(QEvent.KeyPress,Qt.Key_Right,Qt.NoModifier))
+    assert scene.blade[0]==235 and scene.edges[8].snow[37]==0
+    scene.keys.clear()
+    scene.keys.add(Qt.Key_Left)
+    for _ in range(80+scene.height()//30):
+        if scene.manual:
+            scene.steer()
+    assert scene.manual and scene.truck_box().left()==0
+    scene.keys.clear()
+    scene.edges[9]=Ridge(150,360,400,100)
+    scene.press(scene.truck_box().center())
+    scene.move_object(QPointF(322,375))
+    scene.release(QPointF(322,375))
+    assert scene.manual and scene.blade==[322,360]
+    for key in (Qt.Key_Up,Qt.Key_Down):
+        scene.input.keyPressEvent(QKeyEvent(QEvent.KeyPress,key,Qt.NoModifier))
+        assert not scene.keys and scene.blade==[322,360]
+    scene.input.keyPressEvent(QKeyEvent(QEvent.KeyPress,Qt.Key_Left,Qt.NoModifier))
+    assert scene.blade==[317,360]
+    double_click()
+    assert not scene.manual and scene.blade
+    scene.push()
+    assert scene.route==9
     scene.grab()
     scene.input.grab()
     assert to_local(2920,150,300,200,1920,0,2.0)==(500.0,75.0,150,100)
     class BadStore:
         def value(self,key,default,type=None):
-            return {'mode':99,'amount':-1,'lights':'bad','behind':None,'match':'nope','mascot':None}.get(key,default)
-    assert load_config(BadStore())=={'mode':0,'amount':1,'lights':False,'behind':False,'match':False,'mascot':True,'calm':False,'bird':True}
+            return {'mode':99,'amount':-1,'lights':'bad','behind':None,'penguins':'nope','match':'nope','mascot':None}.get(key,default)
+    assert load_config(BadStore())=={'mode':0,'amount':1,'lights':False,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True}
     ini_path=Path(tempfile.gettempdir())/f'flurry-test-{os.getpid()}.ini'
     store=QSettings(str(ini_path),QSettings.IniFormat)
     store.clear()
     store.setValue('mode',99);store.setValue('amount',-1);store.setValue('lights',True);store.setValue('behind',False)
     store.sync()
-    assert load_config(store)=={'mode':0,'amount':1,'lights':True,'behind':False,'match':False,'mascot':True,'calm':False,'bird':True}
+    assert load_config(store)=={'mode':0,'amount':1,'lights':True,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True}
     store.clear();store.sync();del store
     try:
         ini_path.unlink()
@@ -3018,7 +3345,56 @@ def test(scene,fixture):
     assert pw.ball_hit_at(ox+300.0, oy+300.0, HIT_RADIUS)==0
     scene.balls=[]; scene.prints=[]
     assert DEFAULTS['bird'] is True
-    Path('passed.txt').write_text('Native window, plow, snow transfer, rolling, stacking, impact, drawing, mask, settings, lock, coordinates, weather, Pip, great tit, hops, flight, footprints, snowball reactions, hide Pip, unlimited balls, snow drip, varied snowmen, collisions, explosion, throw, settling, weather base, rain and storm passed')
+    scene.reset()
+    scene.edges[8]=Ridge(210,145,230,90)
+    scene.edges[9]=Ridge(150,270,390,90)
+    for direction,key in [(1,Qt.Key_Right),(-1,Qt.Key_Left)]:
+        scene.send(8,438 if direction>0 else 212)
+        scene.drive(True)
+        scene.facing=direction
+        scene.keys={key}
+        scene.push()
+        assert scene.route==-1 and scene.blade[1]>145
+        for _ in range(50):
+            if scene.route==-1:
+                scene.push()
+        assert scene.manual and scene.route==9 and scene.blade[1]==270
+        x=scene.blade[0]
+        scene.push()
+        assert scene.blade[0]==x+direction*5
+        for _ in range(30):
+            if scene.route==9:
+                scene.push()
+        assert scene.route==-1
+        scene.keys.clear()
+        x=scene.blade[0]
+        for _ in range(scene.height()//30+40):
+            scene.push()
+        assert scene.manual and scene.route==0 and scene.blade==[x,scene.height()]
+        scene.keys={key}
+        scene.push()
+        assert scene.blade[0]==x+direction*5
+        scene.drive(False)
+    scene.reset()
+    track=Ridge(0,200,680,100)
+    scene.edges[1]=track
+    for direction in (1,-1):
+        track.snow=[8.]*136
+        scene.send(1,150 if direction>0 else 530)
+        scene.drive(True)
+        scene.facing=direction
+        scene.keys={Qt.Key_Right if direction>0 else Qt.Key_Left}
+        for _ in range(45):
+            scene.steer()
+        before=track.snow[:]
+        i=track.index(scene.blade[0])
+        assert all(before[i+direction*j]>8 for j in range(1,6))
+        assert abs(sum(before)-1088)<.001 and max(before)<=47
+        scene.drive(False)
+        assert before==track.snow
+        scene.push()
+        assert max(track.snow)<=47
+    Path('passed.txt').write_text('Menu, ten previews, controls, truck, penguin slide, dodge, throw, double-click, edge stops, automatic mode, native window, plow, snow transfer, rolling, stacking, impact, drawing, mask, settings, lock, coordinates, weather, Pip, great tit, hops, flight, footprints, snowball reactions, hide Pip, unlimited balls, snow drip, varied snowmen, collisions, explosion, throw, settling, weather base, rain and storm passed')
 
 
 def main():
@@ -3052,7 +3428,9 @@ def main():
         config['match']=False
         settings.setValue('match',False)
     service=WeatherService(app)
-    panel=None
+    pip_panel=None
+    actor=None
+    tit=None
     weather_now={'temperature': None}
     live_timer=QTimer()
     retry_timer=QTimer()
@@ -3061,8 +3439,6 @@ def main():
     for scene in scenes:
         scene.show()
     world=PipWorld(scenes,config,lambda: pause.isChecked())
-    actor=None
-    tit=None
     if TEST:
         def fail(kind, value, tb):
             Path('passed.txt').write_text(''.join(traceback.format_exception(kind,value,tb)))
@@ -3075,6 +3451,26 @@ def main():
         def verify():
             try:
                 test(scenes[0],fixture)
+                menu.popup(QPoint(10,10))
+                pause.click()
+                assert pause.isChecked()
+                for n in range(10):
+                    picker.click()
+                    assert not options.isHidden()
+                    choose(n)
+                    assert weather.text()==MODES[n] and not banner.pixmap().isNull()
+                amounts.button(2).click()
+                assert config['amount']==2
+                switches['lights'].click()
+                assert config['lights']
+                choose(0)
+                panel.grab().save('panel.png')
+                picker.click()
+                panel.grab().save('picker.png')
+                choose(0)
+                truck.click()
+                assert not pause.isChecked() and scenes[0].blade
+                print('Menu, ten previews, controls and truck passed')
             except Exception:
                 import traceback
                 Path('passed.txt').write_text(traceback.format_exc())
@@ -3086,19 +3482,54 @@ def main():
     icon=QIcon(str(ROOT/'Icon.png' if getattr(sys,'frozen',False) else ROOT/'Artwork/Icon.png'))
     tray=QSystemTrayIcon(icon)
     menu=QMenu()
-    menu.setStyleSheet(MENU_QSS)
-    open_pip=menu.addAction("Open Pip's Perch")
-    open_pip.triggered.connect(lambda: pip_toggle())
-    menu.addSeparator()
-    pause=menu.addAction('Pause Flurry')
+    menu.setStyleSheet("""
+        QMenu, QWidget#panel {background:#101d31; color:#f2f7ff; border:0; padding:0}
+        QLabel, QPushButton {font-size:13px; color:#edf5ff; background:transparent; border:none}
+        QPushButton {border-radius:8px; padding:5px 8px; font-weight:500}
+        QPushButton:hover, QPushButton:focus {background:#304968}
+        QPushButton#main {background:#96e1fa; color:#102940; font-weight:600; font-size:14px}
+        QPushButton#main:hover {background:#c1efff}
+        QPushButton#secondary {background:#20334c}
+        QPushButton#secondary:hover {background:#314b6c}
+        QPushButton#segment {color:#bacee5; font-size:12px}
+        QPushButton#segment:checked {background:#365676; color:white; font-weight:600}
+        QPushButton#switch {text-align:left; padding-left:0px}
+        QPushButton#subtle {color:#b9cde5; font-size:12px}
+        QPushButton#weather {background:rgba(80,125,179,110);font-size:12px;color:white}
+        QPushButton#weather:hover {background:#386696}
+    """)
+    panel=QWidget()
+    panel.setObjectName('panel')
+    panel.setFixedSize(336,746)
+    holder=QWidgetAction(menu)
+    holder.setDefaultWidget(panel)
+    menu.addAction(holder)
+
+    def label(text,x,y,w,h,style='',parent=panel):
+        widget=QLabel(text,parent)
+        widget.setGeometry(x,y,w,h)
+        widget.setStyleSheet(style)
+        return widget
+
+    def button(text,x,y,w,h,kind='',parent=panel):
+        widget=QPushButton(text,parent)
+        widget.setObjectName(kind)
+        widget.setGeometry(x,y,w,h)
+        widget.setCursor(Qt.PointingHandCursor)
+        return widget
+
+    def divider(y):
+        label('',16,y,304,1,'background:#263951')
+    label('',16,14,30,30).setPixmap(icon.pixmap(30,30))
+    label('Flurry',51,13,135,32,'font-size:20px; font-weight:700')
+    pause=button('Ⅱ   Pause',231,14,89,29,'secondary')
     pause.setCheckable(True)
-    mode_actions=[]
-    amount_actions=[]
-    weather_toggle=None
-    live_timer.timeout.connect(lambda: refresh_live())
-    retry_timer.timeout.connect(lambda: refresh_live())
+    tray_ready=False
+
     def toggle(value):
+        pause.setText('▶  Resume' if value else 'Ⅱ   Pause')
         for s in scenes:
+            if s.manual: s.drive(False)
             s.setVisible(not value)
             s.input.hide()
         if value:
@@ -3113,82 +3544,165 @@ def main():
                 refresh_live()
         refresh_pip()
     pause.toggled.connect(toggle)
+
     def change(k,value):
         config[k]=value
-        settings.setValue(k,value)
+        if not TEST:
+            settings.setValue(k,value)
         if k=='mode':
             weather_now['temperature']=None
             for s in scenes:
                 s.reset()
-        elif k in ('lights','behind'):
+        elif k in ('lights','behind','penguins'):
             for s in scenes:
                 s.update()
         refresh_pip()
-    def select_manual(k,n,announce=False):
-        if k=='mode' and weather_toggle is not None and weather_toggle.isChecked():
-            weather_toggle.blockSignals(True)
-            weather_toggle.setChecked(False)
-            weather_toggle.blockSignals(False)
-            stop_matching()
-        change(k,n)
-        if k=='mode' and announce:
-            pip_say(MODE_LINES.get(n, MODES[n]), 7.0)
-    for title,key,items in [('Weather','mode',MODES),('Intensity','amount',['Light','Cozy','Heavy'])]:
-        sub=menu.addMenu(title)
-        group=QActionGroup(sub)
-        target=mode_actions if key=='mode' else amount_actions
-        for i,name in enumerate(items):
-            action=sub.addAction(name)
-            group.addAction(action)
-            action.setCheckable(True)
-            action.setChecked(config[key]==i)
-            action.triggered.connect(lambda checked,k=key,n=i:select_manual(k,n,True))
-            target.append(action)
-    behind=menu.addAction('Flakes behind windows')
-    behind.setCheckable(True)
-    behind.setChecked(config['behind'])
-    behind.toggled.connect(lambda on:change('behind',on))
-    lights=menu.addAction('Window Lights')
-    lights.setCheckable(True)
-    lights.setChecked(config['lights'])
-    lights.toggled.connect(lambda on:change('lights',on))
-    live_menu=menu.addMenu('Real Weather')
-    weather_toggle=live_menu.addAction('Match Real Weather')
-    weather_toggle.setCheckable(True)
-    weather_toggle.setChecked(config['match'])
-    place_action=live_menu.addAction('Set City...')
-    status_action=live_menu.addAction('Live: off')
-    status_action.setEnabled(False)
-    mascot_action=live_menu.addAction('Pip Notices')
-    mascot_action.setCheckable(True)
-    mascot_action.setChecked(config['mascot'])
-    calm_action=menu.addAction('Calm Mode')
-    calm_action.setCheckable(True)
-    calm_action.setChecked(bool(config.get('calm', False)))
-    bird_action=menu.addAction('Pip on Desktop')
-    bird_action.setCheckable(True)
-    bird_action.setChecked(bool(config.get('bird', True)))
+
+    banner=label('',16,57,304,104)
+    banner.setScaledContents(True)
+    weather=label('',31,69,178,38,'font-size:25px; font-weight:700; color:white')
+    picker=button('Weather  ▾',31,116,100,29,'weather')
+    options=QWidget(panel)
+    options.setGeometry(0,51,336,695)
+    options.setStyleSheet('QWidget#weatherOptions {background:#101d31}')
+    options.setObjectName('weatherOptions')
+    options.hide()
+    skies=ROOT/'Skies' if getattr(sys,'frozen',False) else ROOT/'Resources/Skies'
+
+    def show_weather(i):
+        weather.setText(MODES[i])
+        banner.setPixmap(QPixmap(str(skies/f'Sky{i}.png')))
+        options.hide()
+
+    def choose(i,manual=True):
+        if i!=config['mode']:
+            if manual and config.get('match'):
+                stop_matching()
+            change('mode',i)
+            if manual:
+                pip_say(MODE_LINES.get(i, MODES[i]), 7.0)
+        show_weather(i)
+        refresh_pip()
+
+    show_weather(config['mode'])
+    picker.clicked.connect(options.show)
+    button('‹   Back',14,0,80,30,'subtle',options).clicked.connect(options.hide)
+    for i,name in enumerate(MODES):
+        x=16+(i%2)*156
+        y=36+(i//2)*78
+        tile=button(name,x,y,148,70,'secondary',options)
+        tile.setStyleSheet('padding-top:42px;font-size:12px')
+        preview=label('',x+5,y+4,138,41,parent=options)
+        preview.setAttribute(Qt.WA_TransparentForMouseEvents)
+        preview.setScaledContents(True)
+        preview.setPixmap(QPixmap(str(skies/f'Sky{i}.png')))
+        tile.clicked.connect(lambda checked,n=i:choose(n))
+    label('INTENSITY',18,172,200,20,'font-size:10px;font-weight:700;letter-spacing:1px;color:#99b6d6')
+    label('',16,198,304,36,'background:#1b2e46;border-radius:10px')
+    amounts=QButtonGroup(panel)
+    for i,title in enumerate(['Light','Cozy','Heavy']):
+        segment=button(title,19+i*100,201,98,30,'segment')
+        segment.setCheckable(True)
+        amounts.addButton(segment,i)
+        segment.setChecked(config['amount']==i)
+    amounts.idClicked.connect(lambda n:change('amount',n))
+
+    class Switch(QPushButton):
+        def paintEvent(self,event):
+            super().paintEvent(event)
+            p=QPainter(self)
+            p.setPen(Qt.NoPen)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setBrush(QColor('#60d4ed' if self.isChecked() else '#40536b'))
+            p.drawRoundedRect(QRectF(266,9,36,20),10,10)
+            p.setBrush(QColor('#102039' if self.isChecked() else '#e4ecf7'))
+            p.drawEllipse(QPointF(292 if self.isChecked() else 276,19),7,7)
+            p.end()
+    switches={}
+    for i,(k,title) in enumerate([('penguins','Penguins'),('lights','Window lights'),('behind','Flakes behind windows')]):
+        control=Switch(title,panel)
+        control.setObjectName('switch')
+        control.setCursor(Qt.PointingHandCursor)
+        control.setGeometry(16,246+38*i,304,38)
+        control.setCheckable(True)
+        control.setChecked(config[k])
+        control.toggled.connect(lambda on,key=k:change(key,on))
+        switches[k]=control
+    for i,(k,title) in enumerate([('mascot','Pip notices'),('calm','Calm mode'),('bird','Pip on desktop')]):
+        control=Switch(title,panel)
+        control.setObjectName('switch')
+        control.setCursor(Qt.PointingHandCursor)
+        control.setGeometry(16,632+34*i,304,32)
+        control.setCheckable(True)
+        control.setChecked(bool(config.get(k, True)))
+        switches[k]=control
+    divider(366)
+    truck=button('  Send snowplow',16,380,304,40,'main')
+    truck.setIcon(QIcon(scenes[0].truck))
+    truck.setIconSize(QSize(46,24))
+    def send():
+        if not persistent:
+            menu.hide()
+        if pause.isChecked():
+            pause.click()
+        for scene in scenes:
+            scene.send()
+    truck.clicked.connect(send)
+    button('Clear drifts',16,427,112,29,'secondary').clicked.connect(lambda:[s.reset() for s in scenes])
+    button('Clear balls && snowmen',135,427,185,29,'secondary').clicked.connect(lambda:[s.balls.clear() for s in scenes])
+    button('Quit Flurry',225,461,95,28,'subtle').clicked.connect(app.quit)
+    label('←  →   Double-click to drive',17,462,204,25,'font-size:11px;color:#99b6d6')
+    divider(496)
+    label('PIP & LIVE WEATHER',18,505,300,16,'font-size:10px;font-weight:700;letter-spacing:1px;color:#99b6d6')
+    open_pip=button("Open Pip's Perch",16,525,304,34,'secondary')
+    live_btn=button('Match real weather',16,563,148,32,'secondary')
+    live_btn.setCheckable(True)
+    live_btn.setChecked(bool(config.get('match')))
+    city_btn=button('Set city...',170,563,150,32,'secondary')
+    status_label=label('Live: off',16,600,304,28,'font-size:11px;color:#99b6d6')
+    status_label.setWordWrap(True)
+    weather_toggle=live_btn
+    status_action=status_label
+    mascot_action=switches['mascot']
+    calm_action=switches['calm']
+    bird_action=switches['bird']
+    lights=switches['lights']
+    behind=switches['behind']
+    place_action=city_btn
+
     def update_place_label():
-        name=place.get('name') if place else ''
-        place_action.setText(f'City: {name}...' if name else 'Set City...')
+        name=place.get('name','') if place else ''
+        if not name:
+            place_action.setText('Set city...')
+        elif len(name)>12:
+            place_action.setText(f'City: {name[:10]}...')
+        else:
+            place_action.setText(f'City: {name}...')
     update_place_label()
     if config.get('match') and place:
         status_action.setText(f"Live: waiting for {place_text(place)}")
+
     def save_place(p):
         nonlocal place
         place=p
         settings.setValue('place',json.dumps(p) if p else '')
         update_place_label()
         refresh_pip()
+
     def stop_matching():
         config['match']=False
-        settings.setValue('match',False)
+        if not TEST:
+            settings.setValue('match',False)
         live_timer.stop()
         retry_timer.stop()
         status_action.setText('Live: off')
         tray.setToolTip('Flurry')
         weather_now['temperature']=None
+        weather_toggle.blockSignals(True)
+        weather_toggle.setChecked(False)
+        weather_toggle.blockSignals(False)
         refresh_pip()
+
     def refresh_live():
         if not config.get('match') or place is None or pause.isChecked():
             return
@@ -3197,18 +3711,20 @@ def main():
         service.set_place(place)
         service.refresh()
         refresh_pip()
+
     def apply_outlook(outlook):
         if not config.get('match') or pause.isChecked():
             return
         old_mode=config['mode']
         config['mode']=outlook.mode
         config['amount']=outlook.amount
-        settings.setValue('mode',outlook.mode)
-        settings.setValue('amount',outlook.amount)
-        for i,a in enumerate(mode_actions):
-            a.setChecked(i==outlook.mode)
-        for i,a in enumerate(amount_actions):
-            a.setChecked(i==outlook.amount)
+        if not TEST:
+            settings.setValue('mode',outlook.mode)
+            settings.setValue('amount',outlook.amount)
+        choose(outlook.mode,False)
+        button_amount=amounts.button(outlook.amount)
+        if button_amount is not None:
+            button_amount.setChecked(True)
         weather_now['temperature']=outlook.temperature
         if old_mode!=outlook.mode:
             for s in scenes:
@@ -3227,6 +3743,7 @@ def main():
             else:
                 pip_say(f"{outlook.label}{temp}{in_city}. Matches what you see outside.", 9.0)
         refresh_pip()
+
     def weather_failed(message):
         if not config.get('match'):
             return
@@ -3234,7 +3751,9 @@ def main():
         status_action.setText(f"Live: {message}{city}")
         retry_timer.start(RETRY_MS)
         refresh_pip()
+
     def set_matching(on):
+        on=bool(on)
         if on:
             if place is None:
                 pick_place()
@@ -3244,22 +3763,29 @@ def main():
                     weather_toggle.blockSignals(False)
                     return
             config['match']=True
-            settings.setValue('match',True)
+            if not TEST:
+                settings.setValue('match',True)
             if not pause.isChecked():
                 live_timer.start(REFRESH_MS)
                 refresh_live()
         else:
             stop_matching()
         refresh_pip()
+
     def pick_place():
+        if not persistent:
+            menu.hide()
         dialog=PlaceDialog(service,place)
         if dialog.exec()==QDialog.DialogCode.Accepted and dialog.place:
             save_place(dialog.place)
             if config.get('match') and not pause.isChecked():
                 refresh_live()
+
     def set_mascot(on):
+        on=bool(on)
         config['mascot']=on
-        settings.setValue('mascot',on)
+        if not TEST:
+            settings.setValue('mascot',on)
         refresh_pip()
 
     def pip_say(text, seconds=7.0):
@@ -3286,7 +3812,7 @@ def main():
         return 'Manual \u00b7 %s \u00b7 %s' % (MODES[config['mode']], ['Light','Cozy','Heavy'][config['amount']])
 
     def refresh_pip():
-        if TEST:
+        if TEST or not tray_ready:
             return
         mode=config['mode']
         amount=config['amount']
@@ -3295,29 +3821,30 @@ def main():
         hot=temp is not None and temp>=28
         if actor is not None:
             actor.set_env(mode,cold,hot,bool(config.get('calm', False)),pause.isChecked())
-        if panel is not None:
-            panel.set_state(mode,amount,pip_flags(),pip_status(),place.get('name','') if place else '')
+        if pip_panel is not None:
+            pip_panel.set_state(mode,amount,pip_flags(),pip_status(),place.get('name','') if place else '')
 
     def pip_toggle(anchor=None):
-        if panel is None or tit is None:
+        if pip_panel is None or tit is None:
             return
-        if panel.isVisible():
-            panel.hide()
+        if pip_panel.isVisible():
+            pip_panel.hide()
             return
         refresh_pip()
-        panel.show_for(tit if anchor is None else anchor)
+        pip_panel.show_for(tit if anchor is None else anchor)
 
     def set_bird(on):
         on=bool(on)
         config['bird']=on
-        settings.setValue('bird',on)
+        if not TEST:
+            settings.setValue('bird',on)
         if bird_action.isChecked()!=on:
             bird_action.blockSignals(True)
             bird_action.setChecked(on)
             bird_action.blockSignals(False)
         if not TEST and actor is not None and tit is not None:
-            if panel is not None and panel.isVisible():
-                panel.hide()
+            if pip_panel is not None and pip_panel.isVisible():
+                pip_panel.hide()
             if on:
                 actor.reset_to_ground()
                 tit.show()
@@ -3328,36 +3855,50 @@ def main():
         refresh_pip()
 
     def pip_set_mode(i):
-        select_manual('mode',int(i),True)
-        if panel is not None and panel.isVisible():
-            refresh_pip()
+        i=int(i)
+        if config.get('match'):
+            stop_matching()
+        if i!=config['mode']:
+            change('mode',i)
+            pip_say(MODE_LINES.get(i, MODES[i]), 7.0)
+        show_weather(i)
+        refresh_pip()
 
     def pip_set_amount(i):
-        change('amount',int(i))
-        if panel is not None and panel.isVisible():
-            refresh_pip()
-
-    def sync_weather_toggle():
-        if weather_toggle is not None:
-            weather_toggle.blockSignals(True)
-            weather_toggle.setChecked(bool(config.get('match')))
-            weather_toggle.blockSignals(False)
+        i=int(i)
+        change('amount',i)
+        b=amounts.button(i)
+        if b is not None:
+            b.setChecked(True)
+        refresh_pip()
 
     def pip_set_flag(key,on):
         on=bool(on)
         if key=='match':
-            if on and place is None and panel is not None:
-                panel.hide()
-            weather_toggle.setChecked(on)
+            if on and place is None and pip_panel is not None:
+                pip_panel.hide()
+            if weather_toggle.isChecked()!=on:
+                weather_toggle.setChecked(on)
+            elif on:
+                set_matching(True)
+            return
         elif key=='lights':
             lights.setChecked(on)
         elif key=='behind':
             behind.setChecked(on)
+        elif key=='penguins':
+            switches['penguins'].setChecked(on)
         elif key=='mascot':
+            config['mascot']=on
+            if not TEST:
+                settings.setValue('mascot',on)
+            mascot_action.blockSignals(True)
             mascot_action.setChecked(on)
+            mascot_action.blockSignals(False)
         elif key=='calm':
             config['calm']=on
-            settings.setValue('calm',on)
+            if not TEST:
+                settings.setValue('calm',on)
             calm_action.blockSignals(True)
             calm_action.setChecked(on)
             calm_action.blockSignals(False)
@@ -3366,8 +3907,8 @@ def main():
         refresh_pip()
 
     def pip_action(name):
-        if panel is not None:
-            panel.hide()
+        if pip_panel is not None:
+            pip_panel.hide()
         if name=='plow':
             for s in scenes:
                 s.send()
@@ -3382,15 +3923,15 @@ def main():
         refresh_pip()
 
     def pip_set_city():
-        if panel is not None:
-            panel.hide()
+        if pip_panel is not None:
+            pip_panel.hide()
         pick_place()
         refresh_pip()
 
     def pip_refresh():
         if place is None:
-            if panel is not None:
-                panel.hide()
+            if pip_panel is not None:
+                pip_panel.hide()
             pick_place()
         else:
             if not config.get('match'):
@@ -3400,16 +3941,23 @@ def main():
             sync_weather_toggle()
         refresh_pip()
 
+    def sync_weather_toggle():
+        if weather_toggle is not None:
+            weather_toggle.blockSignals(True)
+            weather_toggle.setChecked(bool(config.get('match')))
+            weather_toggle.blockSignals(False)
+
     pip_handlers={'set_mode': pip_set_mode, 'set_amount': pip_set_amount,
                   'set_flag': pip_set_flag, 'set_city': pip_set_city, 'refresh': pip_refresh,
                   'action': pip_action, 'hide_bird': lambda: set_bird(False),
                   'closed': lambda: None}
     if not TEST:
-        panel=PipPanel(pip_handlers)
+        pip_panel=PipPanel(pip_handlers)
         actor=TitActor(world)
         world.actor=actor
         tit=TitWindow(actor)
         world.on_click=lambda: pip_toggle(tit)
+
     def lightning_from(source, x=None):
         for s in scenes:
             if s is not source and s.config['mode']==2:
@@ -3419,24 +3967,33 @@ def main():
     service.updated.connect(apply_outlook)
     service.failed.connect(weather_failed)
     weather_toggle.toggled.connect(set_matching)
-    place_action.triggered.connect(pick_place)
+    place_action.clicked.connect(pick_place)
     mascot_action.toggled.connect(set_mascot)
     calm_action.toggled.connect(lambda on: pip_set_flag('calm', on))
     bird_action.toggled.connect(set_bird)
-    menu.addAction('Send Snowplow',lambda:[s.send() for s in scenes])
-    menu.addAction('Clear Drifts',lambda:[s.reset() for s in scenes])
-    menu.addAction('Remove All Snowballs & Snowmen',lambda:[s.balls.clear() for s in scenes])
-    menu.addSeparator()
-    menu.addAction('Quit Flurry',app.quit)
+    def open_perch():
+        if not persistent:
+            menu.hide()
+        pip_toggle()
+    open_pip.clicked.connect(open_perch)
+
+    tray_ready=True
+    options.raise_()
+    menu.aboutToHide.connect(options.hide)
+    persistent=not TEST and not tray.isSystemTrayAvailable()
     tray.setContextMenu(menu)
     tray.setToolTip('Flurry')
-    tray.activated.connect(lambda reason: pip_toggle() if reason==QSystemTrayIcon.ActivationReason.Trigger else None)
     tray.show()
-    if not TEST and not tray.isSystemTrayAvailable():
+    if persistent:
         menu.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
         menu.setWindowTitle('Flurry')
         menu.show()
         menu.aboutToHide.connect(app.quit)
+    else:
+        def popup(reason):
+            if reason==QSystemTrayIcon.Trigger and not menu.isVisible():
+                menu.popup(QCursor.pos())
+        tray.activated.connect(popup)
     if not TEST and actor is not None and tit is not None:
         refresh_pip()
         if config.get('bird', True):

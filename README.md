@@ -24,7 +24,7 @@ The desktop ports approximate window corners. The **Flakes behind windows** swit
 
 ## Play with the snow
 
-- Open the menu bar or system tray menu, or click Pip, to change the weather, adjust intensity, turn on festive lights or pause.
+- Open Flurry from the menu bar or system tray, or click Pip, to change the weather, adjust intensity, turn on festive lights or pause. Select **Weather** to browse the ten illustrated scenes. Pick an intensity, turn on window lights or pause directly in the main panel.
 - Choose **Real Weather > Match Real Weather** to follow the current conditions in your city. Choose **Set City...** to find your city. It uses Open-Meteo, needs no account or API key and asks for no location permission. Pip announces weather changes with a small note above him; turn this off with **Pip Notices**.
 - Choose **Snow**. Drag through accumulated snow to roll a ball. The ball collects snow across its full width and has no size limit. Balls collide and push each other instead of passing through. Snow hangs over window corners, slides off tall piles and drips in chunks onto windows below.
 - Stack two to four balls of any size to build a snowman. The balls settle into place one by one. Each snowman gets a fixed random design, from tidy to deliberately odd. Dragging has inertia: release a ball or a snowman to throw it. A thrown ball knocks a snowman apart. Double-click a ball or snowman to burst it into snow.
@@ -53,6 +53,12 @@ python desktop/flurry.py
 ```
 
 Run `python desktop/flurry.py --test` in a graphical session for a short desktop integration test. The [Desktop workflow](.github/workflows/desktop.yml) builds a single executable on Windows and a standalone folder on Linux with PyInstaller, starts the packaged executables and tests window detection, weather rendering, snow transfer, snowball stacking and impacts. The tests use Windows runners and Xvfb with Openbox on Linux. They do not cover every desktop environment or real mouse gesture.
+
+## Penguins and manual driving
+
+Up to three penguins arrive per screen. They waddle along ledges, slide on snow and jump to dodge the truck. Grab a penguin and flick it to throw it. Toggle **Penguins** in the menu to hide them.
+
+Double-click the snowplow to drive it. Use Left and Right to drive. Drag the truck with the mouse to move between windows while keeping manual control. Drive past a window edge to drop to the next ledge or the ground. Hold the arrow to keep driving after landing, or release it to stop there. The truck stops at screen edges. Double-click it again or press Esc to resume automatic clearing. If it is in the air, it drops to the next ledge.
 
 ## Build on macOS
 
