@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from dataclasses import dataclass, field
 from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QSettings, QLockFile, QSize
-from PySide6.QtGui import (QColor, QPainter, QIcon, QPixmap, QRegion, QPen, QBrush,
+from PySide6.QtGui import (QColor, QPainter, QIcon, QPixmap, QRegion, QPen, QBrush, QImage,
                             QCursor, QRadialGradient, QLinearGradient, QPolygonF,
                             QPainterPath)
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QMessageBox, QWidgetAction,
@@ -1113,12 +1113,22 @@ class Scene(QWidget):
                     start = None
         return region if not region.isEmpty() else QRegion(box)
 
+    def floor_y(self):
+        """Local y of the walkable floor: bottom of the work area, above the taskbar."""
+        try:
+            work = self.screen.availableGeometry()
+            geo = self.screen.geometry()
+            y = work.y() + work.height() - geo.y()
+        except Exception:
+            return float(self.height())
+        return float(max(0, min(self.height(), y)))
+
     def reset(self):
         if self.manual:
             self.drive(False)
         self.facing=1
         self.birds.clear()
-        self.edges = {0:Ridge(0,self.height(),self.width(),0)}
+        self.edges = {0:Ridge(0,self.floor_y(),self.width(),0)}
         self.flakes = []
         self.clumps = []
         self._drip = {}
@@ -1364,7 +1374,7 @@ class Scene(QWidget):
         if enabled:
             self.parked=False
             self.blade[0]=max(108,min(self.width()-8,self.blade[0]))
-            self.blade[1]=max(58,min(self.height(),self.blade[1]))
+            self.blade[1]=max(58,min(self.floor_y(),self.blade[1]))
             if self.route in self.edges:
                 self.offset=self.blade[0]-self.edges[self.route].x
             self.drag=None
@@ -1499,7 +1509,7 @@ class Scene(QWidget):
                     b.support=key
                     b.offset=b.x-self.edges[key].x
                 else:
-                    b.y=max(40,min(self.height(),b.y+b.vy))
+                    b.y=max(40,min(self.floor_y(),b.y+b.vy))
                     if b.y<=40:
                         b.vy=abs(b.vy)*.4
 
@@ -1507,8 +1517,8 @@ class Scene(QWidget):
         x,y=self.blade
         self.fall=min(32,self.fall+1.6)
         line,key=min(((d.y,k) for k,d in self.edges.items()
-                      if k and y<d.y<self.height() and d.x<=x<d.x+d.width),
-                     default=(self.height(),0))
+                      if k and y<d.y<self.floor_y() and d.x<=x<d.x+d.width),
+                     default=(self.floor_y(),0))
         if y+self.fall<line:
             self.blade[1]+=self.fall
             return
@@ -1606,7 +1616,7 @@ class Scene(QWidget):
         if isinstance(b,Penguin):
             delta=p-self.last
             b.x=max(18,min(self.width()-18,b.x+delta.x()))
-            b.y=max(40,min(self.height(),b.y+delta.y()))
+            b.y=max(40,min(self.floor_y(),b.y+delta.y()))
             self.last=QPointF(p)
             self.samples.append((time.monotonic(),QPointF(p)))
             self.samples=self.samples[-25:]
@@ -1683,7 +1693,7 @@ class Scene(QWidget):
         if isinstance(b,Penguin):
             now=time.monotonic()
             b.vx=b.vy=0
-            b.y=max(40,min(self.height(),b.y))
+            b.y=max(40,min(self.floor_y(),b.y))
             for t,old in self.samples:
                 if now-t<.09:
                     v=(p-old)/max(.4,(now-t)*30)
@@ -1934,7 +1944,7 @@ class Scene(QWidget):
                     b.offset=b.x-self.edges[key].x
                     b.thrown=False
             return
-        b.y=min(self.height(),y)
+        b.y=min(self.floor_y(),y)
 
     def pop_ball(self,b):
         if b not in self.balls:
@@ -2371,6 +2381,10 @@ class Scene(QWidget):
 
     def step(self):
         self.tick+=1
+        if self.tick%30==0 and 0 in self.edges:
+            fy=self.floor_y()
+            if abs(self.edges[0].y-fy)>0.5:
+                self.edges[0].y=fy
         mode=self.config['mode']
         self._sync_mode(mode)
         position=self.mapFromGlobal(QCursor.pos())
@@ -2665,6 +2679,141 @@ class Scene(QWidget):
         p.end()
 
 
+def detect_horizontal_lines(image, sx, sy, sw, sh, work_bottom=None, max_lines=12):
+    """Find long horizontal UI edges (dividers, box borders, bars) in a screen image."""
+    if image is None or image.isNull() or sw <= 0 or sh <= 0:
+        return []
+    aw = 360
+    ah = max(20, int(round(aw * sh / sw)))
+    if ah > 420:
+        ah = 420
+        aw = max(20, int(round(ah * sw / sh)))
+    scaled = image.scaled(aw, ah, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format.Format_RGB32)
+    w, h = scaled.width(), scaled.height()
+    if w < 8 or h < 6:
+        return []
+    bpl = scaled.bytesPerLine()
+    data = bytes(scaled.constBits())
+    lum = []
+    for y in range(h):
+        base = y * bpl
+        row = [0] * w
+        for x in range(w):
+            i = base + x * 4
+            row[x] = (data[i + 2] * 77 + data[i + 1] * 150 + data[i] * 29) >> 8
+        lum.append(row)
+    min_run = max(12, int(w * 0.10))
+    cands = []
+    for y in range(1, h - 1):
+        runs = []
+        start = -1
+        gap = 0
+        for x in range(w):
+            if abs(lum[y][x] - lum[y + 1][x]) >= 3:
+                if start < 0:
+                    start = x
+                gap = 0
+            elif start >= 0:
+                gap += 1
+                if gap > 2:
+                    end = x - gap
+                    if end - start + 1 >= min_run:
+                        runs.append((start, end))
+                    start = -1
+                    gap = 0
+        if start >= 0:
+            end = w - 1 - gap if gap else w - 1
+            if end - start + 1 >= min_run:
+                runs.append((start, end))
+        for x0, x1 in runs:
+            span = x1 - x0 + 1
+            row_y, row_n = lum[y], lum[y + 1]
+            active = sum(1 for x in range(x0, x1 + 1) if abs(row_y[x] - row_n[x]) >= 3)
+            if active >= 0.75 * span:
+                cands.append([y, x0, x1])
+    merged = []
+    for y, x0, x1 in sorted(cands, key=lambda q: -(q[2] - q[1])):
+        for m in merged:
+            if abs(m[0] / m[3] - y) <= 2.5 and min(m[2], x1) - max(m[1], x0) > 0.5 * min(m[2] - m[1], x1 - x0):
+                m[0] += y
+                m[3] += 1
+                m[1] = min(m[1], x0)
+                m[2] = max(m[2], x1)
+                break
+        else:
+            merged.append([float(y), x0, x1, 1])
+    full = image.convertToFormat(QImage.Format.Format_RGB32)
+    fw, fh = full.width(), full.height()
+    fbpl = full.bytesPerLine()
+    fdata = bytes(full.constBits())
+    if fw < 8 or fh < 4:
+        return []
+    fx, fy = fw / sw, fh / sh
+    scale_x = sw / w
+    scale_y = sh / h
+    min_w = max(70.0, sw * 0.08)
+    out = []
+    for ysum, x0, x1, count in sorted(merged, key=lambda m: -(m[2] - m[1])):
+        y_local = (ysum / count + 0.5) * scale_y
+        if y_local < 24 or y_local > sh - 12:
+            continue
+        gx = sx + x0 * scale_x
+        gy = sy + y_local
+        gw = (x1 - x0 + 1) * scale_x
+        if gw < min_w:
+            continue
+        if work_bottom is not None and gy > work_bottom - 8:
+            continue
+        px0 = int(max(0.0, (gx - sx) * fx))
+        px1 = int(min(float(fw), (gx + gw - sx) * fx))
+        if px1 - px0 < 24:
+            continue
+        py = int((gy - sy) * fy)
+        step = 2
+        n = max(1, (px1 - px0) // step)
+        need = max(8, int(n * 0.45))
+        found_y = None
+        order = []
+        for off in (0, -1, 1, -2, 2):
+            r = py + off
+            if 0 <= r < fh - 1 and r not in order:
+                order.append(r)
+        for r in order:
+            b1 = r * fbpl
+            b2 = (r + 1) * fbpl
+            run = best = gap = 0
+            col = 0
+            x = px0
+            while col < n:
+                i1 = b1 + x * 4
+                i2 = b2 + x * 4
+                l1 = (fdata[i1 + 2] * 77 + fdata[i1 + 1] * 150 + fdata[i1] * 29) >> 8
+                l2 = (fdata[i2 + 2] * 77 + fdata[i2 + 1] * 150 + fdata[i2] * 29) >> 8
+                if abs(l1 - l2) >= 10:
+                    run += 1 + gap
+                    gap = 0
+                    if run > best:
+                        best = run
+                else:
+                    gap += 1
+                    if gap > 2:
+                        run = 0
+                        gap = 0
+                if best + (n - col - 1) < need:
+                    break
+                col += 1
+                x += step
+            if best >= need:
+                found_y = (r + 1) / fy
+                break
+        if found_y is None:
+            continue
+        out.append((gx, sy + found_y, gw))
+        if len(out) >= max_lines:
+            break
+    return out
+
+
 class PipWorld:
     """Adapter between the tiny great tit and the live Flurry desktop and snowballs."""
     def __init__(self, scenes, config, paused_fn):
@@ -2675,6 +2824,7 @@ class PipWorld:
         self.on_click = lambda: None
         self.on_grab = lambda: None
         self.on_knocked = lambda: None
+        self._line_state = {}
 
     def scene_at(self, gx, gy):
         for s in self.scenes:
@@ -2728,6 +2878,59 @@ class PipWorld:
             return None
         return d, float(s.y() + d.y), False
 
+    def _screen_lines(self, s, force=False):
+        """Detect and track horizontal UI lines on a screen (cached ~1 s)."""
+        now = time.monotonic()
+        entry = self._line_state.get(id(s))
+        if entry is not None and not force and now - entry['t'] < 1.5:
+            return entry['lines']
+        if entry is None:
+            entry = {'t': 0.0, 'lines': [], 'next': 1}
+            self._line_state[id(s)] = entry
+        entry['t'] = now
+        try:
+            pix = s.screen.grabWindow(0)
+            image = pix.toImage() if pix is not None and not pix.isNull() else None
+            work_bottom = s.y() + s.floor_y()
+            found = detect_horizontal_lines(image, s.x(), s.y(), s.width(), s.height(), work_bottom)
+        except Exception:
+            found = []
+        old = entry['lines']
+        used = set()
+        updated = []
+        for gx, gy, gw in found:
+            best = None
+            for i, ln in enumerate(old):
+                if i in used:
+                    continue
+                ov = min(ln['x'] + ln['w'], gx + gw) - max(ln['x'], gx)
+                if abs(ln['y'] - gy) <= 8.0 and ov >= 0.5 * min(ln['w'], gw):
+                    best = i
+                    break
+            if best is not None:
+                used.add(best)
+                ln = old[best]
+                ln['x'], ln['y'], ln['w'] = gx, gy, gw
+                ln['seen'] = now
+                updated.append(ln)
+            else:
+                updated.append({'id': entry['next'], 'x': gx, 'y': gy, 'w': gw, 'seen': now, 'h': 18})
+                entry['next'] += 1
+        for i, ln in enumerate(old):
+            if i not in used and now - ln['seen'] < 3.0:
+                updated.append(ln)
+        updated.sort(key=lambda ln: -ln['w'])
+        entry['lines'] = updated[:14]
+        return entry['lines']
+
+    def _line_at(self, s, key):
+        if not (isinstance(key, tuple) and key and key[0] == 'h'):
+            return None
+        for ln in self._screen_lines(s):
+            if ln['id'] == key[1]:
+                return ln
+        return None
+
     def perches(self, ref):
         s = self.ref_scene(ref)
         if s is None:
@@ -2744,12 +2947,20 @@ class PipWorld:
             if bottom < rect.bottom() - 20.0 and bottom > rect.top() + 30.0:
                 out.append({'key': ('b', key), 'x': sx + d.x, 'y': bottom, 'w': d.width,
                             'h': d.height, 'weight': 0.55})
+        for ln in self._screen_lines(s):
+            out.append({'key': ('h', ln['id']), 'x': ln['x'], 'y': ln['y'], 'w': ln['w'],
+                        'h': ln.get('h', 18), 'weight': 0.42})
         return out
 
     def perch_info(self, key, ref):
         s = self.ref_scene(ref)
         if s is None or key is None:
             return None
+        if isinstance(key, tuple) and key and key[0] == 'h':
+            ln = self._line_at(s, key)
+            if ln is None:
+                return None
+            return {'x': ln['x'], 'y': ln['y'], 'w': ln['w'], 'h': ln.get('h', 18)}
         hit = self._perch_line(s, key)
         if hit is None:
             return None
@@ -2775,6 +2986,9 @@ class PipWorld:
     def perch_top(self, key, gx, ref):
         if key is None:
             return None
+        if isinstance(key, tuple) and key and key[0] == 'h':
+            ln = self._line_at(self.ref_scene(ref), key) if self.ref_scene(ref) is not None else None
+            return None if ln is None else float(ln['y'])
         if isinstance(key, tuple):
             s = self.ref_scene(ref)
             hit = self._perch_line(s, key) if s is not None else None
@@ -2803,6 +3017,10 @@ class PipWorld:
                 if bottom < s.y() + s.height() - 20.0 and bottom >= prev_center_y + r - 1.5 and bottom <= new_center_y + r + 0.5:
                     if best is None or bottom < best[0]:
                         best = (bottom, ('b', key))
+        for ln in self._screen_lines(s):
+            if ln['x'] <= gx < ln['x'] + ln['w'] and prev_center_y + r - 1.5 <= ln['y'] <= new_center_y + r + 0.5:
+                if best is None or ln['y'] < best[0]:
+                    best = (float(ln['y']), ('h', ln['id']))
         return best
 
     def add_print(self, gx, gy):
@@ -3353,6 +3571,31 @@ def test(scene,fixture):
         if ta.state=='perch': break
     assert ta.state=='perch' and ta.surf==('b',2) and abs(ta.by-ty_bottom)<0.5
     scene.edges.pop(2, None)
+    probe=QImage(800,400,QImage.Format_RGB32); probe.fill(QColor('#1e2430'))
+    qp=QPainter(probe)
+    qp.setPen(QPen(QColor('#4a5568'),1)); qp.drawLine(200,300,600,300); qp.drawLine(200,340,600,340)
+    qp.setPen(QPen(QColor('#dde5f2'),1)); qp.drawLine(40,120,760,120)
+    for x in range(60,700,60):
+        qp.drawLine(x,200,x+30,200)
+    qp.end()
+    found=detect_horizontal_lines(probe,1000,500,800,400,880)
+    assert len(found)==3, found
+    ys=sorted(gy for _,gy,_ in found)
+    assert abs(ys[0]-620)<10 and abs(ys[1]-800)<10 and abs(ys[2]-840)<10, ys
+    assert any(abs(gx-1040)<8 and abs(gw-720)<16 for gx,gy,gw in found), found
+    assert all(abs(gy-700)>12 for _,gy,_ in found), found
+    pw._line_state[id(scene)]={'t':time.monotonic(),'next':8,'lines':[{'id':7,'x':ox+40.0,'y':oy+333.0,'w':220.0,'seen':time.monotonic(),'h':18}]}
+    assert pw.perch_info(('h',7), ref)=={'x':ox+40.0,'y':oy+333.0,'w':220.0,'h':18}
+    assert abs(pw.perch_top(('h',7), ox+60.0, ref)-(oy+333.0))<0.01
+    assert any(p['key']==('h',7) for p in pw.perches(ref))
+    ty_line=pw.perch_top(('h',7), ox+90.0, ref)
+    ta=TitActor(pw); ta.set_env(0, calm=True); ta.hit_cd=99.0; ta.fly_cd=99.0
+    assert ta.start_flight(ox+90.0, ty_line, ('h',7))
+    for _ in range(160):
+        ta.update(0.033)
+        if ta.state=='perch': break
+    assert ta.state=='perch' and ta.surf==('h',7) and abs(ta.by-ty_line)<0.5
+    pw._line_state.pop(id(scene), None)
     gx, gy = pw.ground_spawn()
     assert abs(gx-(ox+scene.width()*0.72))<1 and abs(gy-(oy+pw.ground_top(gx, ref)))<1
     scene.prints=[]
@@ -3395,7 +3638,7 @@ def test(scene,fixture):
         x=scene.blade[0]
         for _ in range(scene.height()//30+40):
             scene.push()
-        assert scene.manual and scene.route==0 and scene.blade==[x,scene.height()]
+        assert scene.manual and scene.route==0 and scene.blade==[x,scene.floor_y()]
         scene.keys={key}
         scene.push()
         assert scene.blade[0]==x+direction*5
