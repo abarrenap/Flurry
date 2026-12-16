@@ -3103,7 +3103,7 @@ class PipWorld:
                 i = max(0, min(len(d.snow) - 1, d.index(lx)))
                 if d.snow[i] > 0.35 and abs(gy_local - (d.y - d.snow[i])) < 4.0:
                     s.add_print(lx, gy_local)
-                return
+                    return
 
     def ball_hit_at(self, gx, gy, radius):
         for s in self.scenes:
@@ -3676,6 +3676,8 @@ def test(scene,fixture):
     scene.prints=[]
     pw.add_print(ox+150.0, oy+515.0)
     assert not scene.prints
+    # A window directly above Pip must not hide the snow under his feet.
+    scene.edges[1].x=int(gx-ox)-100
     pw.add_print(gx, gy)
     assert len(scene.prints)==1 and not scene.grab().isNull()
     for _ in range(430): scene.step()
@@ -3754,7 +3756,7 @@ def test(scene,fixture):
         assert before==track.snow
         scene.push()
         assert max(track.snow)<=47
-    Path('passed.txt').write_text('Menu, ten previews, controls, truck, penguin slide, dodge, throw, double-click, edge stops, automatic mode, native window, plow, snow transfer, rolling, stacking, impact, drawing, mask, settings, lock, coordinates, weather, Pip, great tit, hops, flight, footprints, snowball reactions, hide Pip, unlimited balls, snow drip, varied snowmen, collisions, explosion, throw, settling, weather base, rain and storm passed')
+    Path('passed.txt').write_text('Menu, ten previews, controls, truck, penguin slide, dodge, throw, double-click, edge stops, manual jump, automatic mode, native window, plow, snow transfer, rolling, stacking, impact, drawing, mask, settings, lock, coordinates, weather, Pip, great tit, hops, flight, footprints, snowball reactions, hide Pip, unlimited balls, snow drip, varied snowmen, collisions, explosion, throw, settling, weather base, rain and storm passed')
 
 
 def main():
