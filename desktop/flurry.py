@@ -144,7 +144,19 @@ def ball_shapes(b):
     return tuple(shapes)
 
 
+def above_weather(widget):
+    if sys.platform=="darwin":
+        import objc
+        from AppKit import NSPopUpMenuWindowLevel
+        view=objc.objc_object(c_void_p=int(widget.winId()))
+        view.window().setLevel_(NSPopUpMenuWindowLevel)
+
+
 class PlaceDialog(QDialog):
+    def showEvent(self,event):
+        super().showEvent(event)
+        above_weather(self)
+
     """Search a city with Open-Meteo geocoding. No account or OS permission."""
     def __init__(self, service, current, parent=None):
         super().__init__(parent)
@@ -1188,6 +1200,7 @@ class Scene(QWidget):
         self.birds.clear()
         self.edges = {0:Ridge(0,self.floor_y(),self.width(),0)}
         self.flakes = []
+        self.snow_credit = 0.0
         self.clumps = []
         self._drip = {}
         self.route = 0
@@ -2249,9 +2262,12 @@ class Scene(QWidget):
         if spawn:
             target = self.weather_target(0)
             n_snow = sum(1 for f in flakes if not f[5])
-            fresh = n_snow == 0
-            for _ in range(max(0, target - n_snow)):
-                flakes.append([rand(0, self.width()), rand(0, self.height()) if fresh else -5, 0, 0, rand(1, 3.5), 0])
+            # Keep a steady flux from above even when windows stop flakes early.
+            self.snow_credit += target * 1.65 / max(1,self.height())
+            count=int(self.snow_credit)
+            self.snow_credit-=count
+            for _ in range(min(count,max(0,target-n_snow))):
+                flakes.append([rand(0,self.width()),-5,0,0,rand(1,3.5),0])
         keep = []
         for f in flakes:
             x, y, vx, vy, r, mass = f
@@ -2266,11 +2282,6 @@ class Scene(QWidget):
                 end = y + .85*r
             if end > y:
                 line, key = self.below(x, y, end, True)
-                # Full ledges let foreground flakes keep falling across the window.
-                if key and not mass and not self.config.get('behind'):
-                    ridge=self.edges[key]
-                    if ridge.snow[ridge.index(x)]>=6.99:
-                        key=None
                 if key is not None:
                     d = self.edges[key]
                     i = d.index(x)
@@ -3830,7 +3841,15 @@ def test(scene,fixture):
     scene.config['lights']=False
     scene.flakes=[[200,88,0,0,2,0]]
     scene._step_snow(False)
-    assert len(scene.flakes)==1
+    assert not scene.flakes and max(front.snow)==11 and max(back.snow)==11
+    front.snow=[0.]*len(front.snow)
+    back.snow=[0.]*len(back.snow)
+    scene.flakes=[[200,99,0,0,2,0]]
+    scene._step_snow(False)
+    assert not scene.flakes and any(front.snow) and not any(back.snow)
+    scene.snow_credit=1
+    scene._step_snow()
+    assert scene.flakes and all(f[1]<0 for f in scene.flakes)
     scene.reset()
     Path('passed.txt').write_text('Menu, ten previews, controls, truck, penguin slide, dodge, throw, double-click, edge stops, manual jump, automatic mode, native window, plow, snow transfer, rolling, stacking, impact, drawing, mask, settings, lock, coordinates, weather, Pip, great tit, hops, flight, footprints, snowball reactions, hide Pip, unlimited balls, snow drip, varied snowmen, collisions, explosion, throw, settling, weather base, rain and storm passed')
 
@@ -3957,6 +3976,11 @@ def main():
                         status.button().performClick_(None)
                         app.processEvents()
                         assert menu.isVisible()==visible
+                        if visible:
+                            import objc
+                            def level(w):
+                                return objc.objc_object(c_void_p=int(w.winId())).window().level()
+                            assert level(menu)>level(s)
                 else:
                     menu.popup(QPoint(10,10))
                 pause.click()
@@ -4002,6 +4026,7 @@ def main():
                           max(area.top(),min(pos.y(),area.bottom()+1-self.height())))
                 self.show()
                 self.raise_()
+                above_weather(self)
                 self.activateWindow()
 
             def changeEvent(self,event):
