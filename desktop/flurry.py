@@ -3827,7 +3827,14 @@ def main():
                 assert config['quirky'] and not s.balls[0].classic
                 assert s._can_stack(Ball(200,s.balls[0].top(),[4]),s.balls[0])
                 style_btn.click()
-                menu.popup(QPoint(10,10))
+                if sys.platform=="darwin":
+                    assert status.button().image().isTemplate()
+                    for visible in (True,False,True):
+                        status.button().performClick_(None)
+                        app.processEvents()
+                        assert menu.isVisible()==visible
+                else:
+                    menu.popup(QPoint(10,10))
                 pause.click()
                 assert pause.isChecked()
                 for n in range(10):
@@ -3857,7 +3864,32 @@ def main():
         QTimer.singleShot(900,verify)
     icon=QIcon(str(ROOT/'Icon.png' if getattr(sys,'frozen',False) else ROOT/'Artwork/Icon.png'))
     tray=QSystemTrayIcon(icon)
-    menu=QMenu()
+    if sys.platform=="darwin":
+        # A regular tool window avoids QMenu's native popup during a status click.
+        class MacPanel(QWidget):
+            def __init__(self):
+                super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+                self.setFixedSize(336,700)
+
+            def popup(self,pos):
+                area=(app.screenAt(pos) or app.primaryScreen()).availableGeometry()
+                self.move(max(area.left(),min(pos.x(),area.right()+1-self.width())),
+                          max(area.top(),min(pos.y(),area.bottom()+1-self.height())))
+                self.show()
+                self.raise_()
+                self.activateWindow()
+
+            def changeEvent(self,event):
+                super().changeEvent(event)
+                if event.type()==event.Type.ActivationChange and not self.isActiveWindow():
+                    self.hide()
+
+            def hideEvent(self,event):
+                options.hide()
+                super().hideEvent(event)
+        menu=MacPanel()
+    else:
+        menu=QMenu()
     menu.setStyleSheet("""
         QMenu, QWidget#panel {background:#101d31; color:#f2f7ff; border:0; padding:0}
         QLabel, QPushButton {font-size:13px; color:#edf5ff; background:transparent; border:none}
@@ -3874,12 +3906,13 @@ def main():
         QPushButton#weather {background:rgba(80,125,179,110);font-size:12px;color:white}
         QPushButton#weather:hover {background:#386696}
     """)
-    panel=QWidget()
+    panel=QWidget(menu) if sys.platform=="darwin" else QWidget()
     panel.setObjectName('panel')
     panel.setFixedSize(336,700)
-    holder=QWidgetAction(menu)
-    holder.setDefaultWidget(panel)
-    menu.addAction(holder)
+    if sys.platform!="darwin":
+        holder=QWidgetAction(menu)
+        holder.setDefaultWidget(panel)
+        menu.addAction(holder)
 
     def label(text,x,y,w,h,style='',parent=panel):
         widget=QLabel(text,parent)
@@ -4291,22 +4324,47 @@ def main():
     bird_action.toggled.connect(set_bird)
     tray_ready=True
     options.raise_()
-    menu.aboutToHide.connect(options.hide)
-    persistent=not TEST and not tray.isSystemTrayAvailable()
-    if sys.platform!='darwin':
-        tray.setContextMenu(menu)
-    tray.setToolTip('Flurry')
-    tray.show()
-    if persistent:
-        menu.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
-        menu.setWindowTitle('Flurry')
-        menu.show()
-        menu.aboutToHide.connect(app.quit)
+    persistent=False
+    if sys.platform=="darwin":
+        from AppKit import NSStatusBar, NSSquareStatusItemLength, NSImage, NSObject, NSApp
+        class FlurryStatusTarget(NSObject):
+            def toggleFlurry_(self,sender):
+                # Return to AppKit before showing any Qt window.
+                QTimer.singleShot(0,toggle_panel)
+
+        def toggle_panel():
+            if menu.isVisible():
+                menu.hide()
+                return
+            NSApp().activateIgnoringOtherApps_(True)
+            pos=QCursor.pos()
+            area=(app.screenAt(pos) or app.primaryScreen()).availableGeometry()
+            menu.popup(QPoint(pos.x()-menu.width()//2,area.top()+4))
+
+        status=NSStatusBar.systemStatusBar().statusItemWithLength_(NSSquareStatusItemLength)
+        target=FlurryStatusTarget.alloc().init()
+        snowflake=NSImage.imageWithSystemSymbolName_accessibilityDescription_("snowflake","Flurry")
+        snowflake.setTemplate_(True)
+        status.button().setImage_(snowflake)
+        status.button().setToolTip_("Flurry")
+        status.button().setTarget_(target)
+        status.button().setAction_("toggleFlurry:")
     else:
-        def popup(reason):
-            if (reason==QSystemTrayIcon.Trigger or (sys.platform=="darwin" and reason==QSystemTrayIcon.Context)) and not menu.isVisible():
-                menu.popup(QCursor.pos())
-        tray.activated.connect(popup)
+        menu.aboutToHide.connect(options.hide)
+        persistent=not TEST and not tray.isSystemTrayAvailable()
+        tray.setContextMenu(menu)
+        tray.setToolTip('Flurry')
+        tray.show()
+        if persistent:
+            menu.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+            menu.setWindowTitle('Flurry')
+            menu.show()
+            menu.aboutToHide.connect(app.quit)
+        else:
+            def popup(reason):
+                if reason==QSystemTrayIcon.Trigger and not menu.isVisible():
+                    menu.popup(QCursor.pos())
+            tray.activated.connect(popup)
     if not TEST and actor is not None and tit is not None:
         refresh_pip()
         if config.get('bird', True):
