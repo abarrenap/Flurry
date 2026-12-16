@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+<defs>
+<radialGradient id="aura" cx=".5" cy=".5" r=".5"><stop stop-color="#e8fbff" stop-opacity=".85"/><stop offset=".55" stop-color="#9ee8ff" stop-opacity=".38"/><stop offset="1" stop-color="#7fdcff" stop-opacity="0"/></radialGradient>
+<radialGradient id="body" cx=".38" cy=".28" r=".9"><stop stop-color="#fff"/><stop offset=".42" stop-color="#e3faff"/><stop offset=".78" stop-color="#9ceaff"/><stop offset="1" stop-color="#5bc8f2"/></radialGradient>
+<radialGradient id="drop" cx=".35" cy=".28" r=".85"><stop stop-color="#d9f3ff"/><stop offset=".6" stop-color="#7fd0ff"/><stop offset="1" stop-color="#3494dd"/></radialGradient>
+<radialGradient id="sun" cx=".4" cy=".35" r=".8"><stop stop-color="#fff6c2"/><stop offset=".7" stop-color="#ffd95a"/><stop offset="1" stop-color="#f3b52c"/></radialGradient>
+</defs>
+<circle cx="128" cy="126" r="104" fill="url(#aura)" opacity=".7"/>
+<circle cx="128" cy="126" r="74" fill="url(#aura)" opacity=".45"/>
+<ellipse cx="128" cy="228" rx="42" ry="8" fill="#6fd3ff" opacity=".28"/>
+<ellipse cx="128" cy="142" rx="98" ry="72" fill="none" stroke="#c8f1ff" stroke-width="1.1" opacity=".55" stroke-dasharray="3 8"/>
+<path d="M121 188 Q110 208 120 228 Q128 214 136 190 Z" fill="#9be8ff" opacity=".55"/>
+<path d="M138 190 Q144 204 138 216 Q132 206 130 192 Z" fill="#c8f4ff" opacity=".5"/>
+<g stroke="#bff2ff" stroke-width="4" stroke-linecap="round" fill="none" opacity=".85">
+<path d="M75 150 Q66 154 62 162"/>
+<path d="M64 166 Q58 170 56 176"/>
+</g>
+<path d="M128 42 Q162 84 173 128 Q183 168 160 189 Q144 202 128 202 Q112 202 96 189 Q73 168 83 128 Q94 84 128 42 Z" fill="url(#body)" stroke="#effdff" stroke-width="1.8"/>
+<path d="M128 42 Q133 33 142 36" stroke="#c8f4ff" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+<path d="M114 90 Q102 118 104 142" stroke="#fff" stroke-width="6.5" stroke-linecap="round" fill="none" opacity=".6"/>
+<circle cx="72" cy="150" r="9" fill="#e8fbff" stroke="#b6efff" stroke-width="1.4"/>
+<circle cx="186" cy="140" r="9" fill="#e8fbff" stroke="#b6efff" stroke-width="1.4"/>
+<path d="M193 126 Q198 134 196 142" stroke="#d5f7ff" stroke-width="2" stroke-linecap="round" fill="none" opacity=".8"/>
+<ellipse cx="111" cy="133" rx="5.2" ry="7" fill="#163864"/>
+<ellipse cx="145" cy="133" rx="5.2" ry="7" fill="#163864"/>
+<circle cx="109.2" cy="130.4" r="2" fill="#fff"/>
+<circle cx="143.2" cy="130.4" r="2" fill="#fff"/>
+<circle cx="112.5" cy="136" r=".9" fill="#fff" opacity=".85"/>
+<circle cx="146.5" cy="136" r=".9" fill="#fff" opacity=".85"/>
+<ellipse cx="96" cy="147" rx="6.4" ry="3.3" fill="#ffa2bd" opacity=".55"/>
+<ellipse cx="160" cy="147" rx="6.4" ry="3.3" fill="#ffa2bd" opacity=".55"/>
+<path d="M119 150 Q128 161 137 150" stroke="#173c6e" stroke-width="3" stroke-linecap="round" fill="none"/>
+<g transform="translate(211 84)" stroke="#e6fbff" stroke-width="3" stroke-linecap="round">
+<line x1="0" y1="-11" x2="0" y2="11"/>
+<line x1="-9.5" y1="-5.5" x2="9.5" y2="5.5"/>
+<line x1="-9.5" y1="5.5" x2="9.5" y2="-5.5"/>
+<g stroke-width="2">
+<line x1="0" y1="-7" x2="-3" y2="-10"/>
+<line x1="0" y1="-7" x2="3" y2="-10"/>
+<line x1="0" y1="7" x2="-3" y2="10"/>
+<line x1="0" y1="7" x2="3" y2="10"/>
+</g>
+</g>
+<path d="M46 82 Q59 102 46 111 Q33 102 46 82 Z" fill="url(#drop)"/>
+<ellipse cx="41" cy="98" rx="2.4" ry="4" fill="#fff" opacity=".75" transform="rotate(-18 41 98)"/>
+<circle cx="201" cy="194" r="19" fill="#ffe27a" opacity=".25"/>
+<circle cx="201" cy="194" r="10" fill="url(#sun)"/>
+<g stroke="#ffe27a" stroke-width="2" stroke-linecap="round" opacity=".9">
+<line x1="201" y1="178" x2="201" y2="181"/>
+<line x1="201" y1="207" x2="201" y2="210"/>
+<line x1="185" y1="194" x2="188" y2="194"/>
+<line x1="214" y1="194" x2="217" y2="194"/>
+<line x1="190" y1="183" x2="192.4" y2="185.4"/>
+<line x1="209.6" y1="202.6" x2="212" y2="205"/>
+<line x1="212" y1="183" x2="209.6" y2="185.4"/>
+<line x1="192.4" y1="202.6" x2="190" y2="205"/>
+</g>
+<path d="M42 140 l2.2-6.4 2.2 6.4 6.4 2.2-6.4 2.2-2.2 6.4-2.2-6.4-6.4-2.2z" fill="#e6fbff" opacity=".95"/>
+<path d="M222 132 l1.8-5.2 1.8 5.2 5.2 1.8-5.2 1.8-1.8 5.2-1.8-5.2-5.2-1.8z" fill="#e6fbff" opacity=".85"/>
+<path d="M64 196 l1.6-4.6 1.6 4.6 4.6 1.6-4.6 1.6-1.6 4.6-1.6-4.6-4.6-1.6z" fill="#fff3b0" opacity=".9"/>
+<circle cx="188" cy="62" r="2.2" fill="#e6fbff"/>
+<circle cx="86" cy="62" r="1.8" fill="#e6fbff" opacity=".85"/>
+</svg>
