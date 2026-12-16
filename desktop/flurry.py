@@ -512,7 +512,7 @@ def draw_snow_cap(p, x, y, w, hwin, snow, base=None, seed=0, lip_scale=1.0):
     p.setPen(Qt.NoPen)
     p.setBrush(g)
     p.drawPath(path)
-    p.setClipPath(path)
+    p.setClipPath(path, Qt.IntersectClip)
     inner = [q for q in bot_pts if 0 <= q.x() - x <= w]
     if inner:
         p.setBrush(Qt.NoBrush)
@@ -1155,6 +1155,16 @@ class Scene(QWidget):
                     region |= QRect(start, y, x - start, 1)
                     start = None
         return region if not region.isEmpty() else QRegion(box)
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if sys.platform=="darwin":
+            import objc
+            from AppKit import NSStatusWindowLevel
+            # Only the click-through artwork extends over the menu bar.
+            window=objc.objc_object(c_void_p=int(self.winId())).window()
+            window.setLevel_(NSStatusWindowLevel)
+            window.setIgnoresMouseEvents_(True)
 
     def floor_y(self):
         """Local y of the walkable floor: bottom of the work area, above the taskbar."""
@@ -2263,6 +2273,11 @@ class Scene(QWidget):
                 end = y + .85*r
             if end > y:
                 line, key = self.below(x, y, end, True)
+                # Full ledges let foreground flakes keep falling across the window.
+                if key and not mass and not self.config.get('behind'):
+                    ridge=self.edges[key]
+                    if ridge.snow[ridge.index(x)]>=10.99:
+                        key=None
                 if key is not None:
                     d = self.edges[key]
                     i = d.index(x)
@@ -2442,7 +2457,7 @@ class Scene(QWidget):
             self._step_fog(mode)
 
     def _animating(self, mode):
-        return bool(self.flakes or self.clumps or self.pops or self.prints or self.rain or self.splashes
+        return bool(self.config["lights"] or self.flakes or self.clumps or self.pops or self.prints or self.rain or self.splashes
                     or self.leaves or self.petals or self.fireflies or self.meteors or self.fog
                     or self.debris or self.bolt is not None or self.flash > 0.01 or self.wind > 0.02
                     or any(v > 0.03 for v in self.wet.values()) or bool(self.birds))
@@ -2641,8 +2656,22 @@ class Scene(QWidget):
             if d.litter:
                 draw_litter(p,d)
             if key and self.config['lights']:
-                for j in range(12,d.width,26):
-                    dot(d.x+j,d.y+6+3*math.sin(j),3.7,QColor(['#ff4054','#ffd22d','#31ffaa','#5aefff'][(j//26)%4]))
+                p.setPen(Qt.NoPen)
+                for i in range(d.width//26):
+                    cx=d.x+13+i*26
+                    cy=d.y+7+4*math.sin(i)
+                    tint=QColor(('#ff424a','#ffce21','#43ddec','#39df73')[i%4])
+                    pulse=0.76+0.24*math.sin(self.tick/9+i)
+                    halo=QRadialGradient(cx,cy,14)
+                    for stop,alpha in ((0,210),(.36,125),(.65,48),(1,0)):
+                        glow=QColor(tint)
+                        glow.setAlpha(round(alpha*pulse))
+                        halo.setColorAt(stop,glow)
+                    p.setBrush(halo)
+                    p.drawEllipse(QPointF(cx,cy),14,14)
+                    p.setBrush(tint)
+                    p.drawEllipse(QPointF(cx,cy),3,4)
+                    dot(cx-.6,cy-1,1.35,QColor(255,255,235,215))
             if key:
                 region-=QRegion(int(d.x),int(d.y),d.width,d.height)
         p.restore()
@@ -3133,6 +3162,10 @@ def test(scene,fixture):
     else:
         number=int(fixture.winId())
     assert any(row[0]==number for row in frames(True)), 'native window missing'
+    if sys.platform=='darwin':
+        from AppKit import NSStatusWindowLevel
+        overlay=objc.objc_object(c_void_p=int(scene.winId())).window()
+        assert overlay.level()>=NSStatusWindowLevel and overlay.ignoresMouseEvents()
     scene.config['quirky']=True
     scene.reset()
     assert not scene.penguin.isNull()
@@ -3756,6 +3789,24 @@ def test(scene,fixture):
         assert before==track.snow
         scene.push()
         assert max(track.snow)<=47
+    scene.reset()
+    scene.config.update(mode=0,lights=False,behind=False)
+    front=Ridge(50,100,250,200)
+    back=Ridge(150,160,300,150)
+    for ridge in (front,back):
+        ridge.snow=[11.0]*len(ridge.snow)
+    scene.edges={1:front,2:back,0:scene.edges[0]}
+    def sample(x,y):
+        return scene.grab(QRect(x,y,1,1)).toImage().pixelColor(0,0)
+    assert sample(200,158).alpha()==0 and sample(200,149).alpha()==0
+    assert sample(350,155).alpha()==255
+    scene.config['lights']=True
+    assert sample(70,107).alpha()>0
+    scene.config['lights']=False
+    scene.flakes=[[200,88,0,0,2,0]]
+    scene._step_snow(False)
+    assert len(scene.flakes)==1
+    scene.reset()
     Path('passed.txt').write_text('Menu, ten previews, controls, truck, penguin slide, dodge, throw, double-click, edge stops, manual jump, automatic mode, native window, plow, snow transfer, rolling, stacking, impact, drawing, mask, settings, lock, coordinates, weather, Pip, great tit, hops, flight, footprints, snowball reactions, hide Pip, unlimited balls, snow drip, varied snowmen, collisions, explosion, throw, settling, weather base, rain and storm passed')
 
 
