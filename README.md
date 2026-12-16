@@ -10,7 +10,7 @@ Choose an archive from [GitHub Releases](https://github.com/abarrenap/Flurry/rel
 
 | Platform | Archive | Getting started |
 | --- | --- | --- |
-| Windows x64 | `Flurry-Windows-x64.exe` | Double-click the standalone executable. No installation or extraction is required. Right-click the tray icon for controls. |
+| Windows x64 | `Flurry-Windows-x64.exe` | Double-click the standalone executable. No installation or extraction is required. Right-click the tray icon for controls, or click Pip on the desktop to open the same menu next to him. |
 | Linux x86-64 | `Flurry-Linux-X11-x64.tar.gz` | Use an X11 session with compositing and an EWMH window manager. Extract the archive and run `./Flurry/Flurry`. |
 | macOS Apple silicon | `Flurry-macOS-arm64.zip` | Extract and move Flurry.app into Applications. Open the snowflake in the menu bar. |
 
@@ -20,14 +20,28 @@ The Windows executable is unsigned. The macOS build is ad hoc signed. Linux uses
 sudo apt install libegl1 libgl1 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 libxkbcommon-x11-0
 ```
 
-The desktop ports approximate window corners. The **Flakes behind windows** switch masks falling flakes over detected windows. Changes in display layout or scaling may require restarting Flurry.
+The desktop ports approximate window corners. The **Flakes behind windows** switch masks falling flakes over detected windows. Flurry rebuilds its overlays when the display layout or scaling changes.
 
 ## Play with the snow
 
-- Open Flurry from the menu bar or system tray. Select **Weather** to browse the ten illustrated scenes. Pick an intensity, turn on window lights or pause directly in the main panel.
-- Choose **Snow**. Drag through accumulated snow to roll a ball. Roll it through more snow to grow it, up to 30 points across.
-- Stack three balls from largest to smallest to build a snowman. Throw a ball at it to knock it apart. Double-click a ball or snowman to remove it.
+- Open Flurry from the menu bar or system tray, or click Pip, to change the weather, adjust intensity, turn on festive lights or pause. Select **Weather** to browse the ten illustrated scenes. Pick an intensity, turn on window lights or pause directly in the main panel.
+- Choose **Real Weather > Match Real Weather** to follow the current conditions in your city. Choose **Set City...** to find your city. It uses Open-Meteo, needs no account or API key and asks for no location permission. Pip announces weather changes with a small note above him; turn this off with **Pip Notices**.
+- Choose **Snow**. Drag through accumulated snow to roll a ball. The ball collects snow across its full width and has no size limit. Balls collide and push each other instead of passing through. Snow hangs over window corners, slides off tall piles and drips in chunks onto windows below.
+- Stack two to four balls of any size to build a snowman. The balls settle into place one by one. Each snowman gets a fixed random design, from tidy to deliberately odd. Dragging has inertia: release a ball or a snowman to throw it. A thrown ball knocks a snowman apart. Double-click a ball or snowman to burst it into snow.
 - Choose **Send Snowplow** and drag the truck onto a window. The blade starts at the pointer and clears to the right. Snow spills over the edge and the truck waits there until you move it or the window disappears.
+
+## Meet Pip, your great tit
+
+Pip is a tiny great tit (carbonero común), about 34 pixels tall, who lives on your desktop. He is the friendly face of Flurry and the fastest way to control the app. He sits side-on when perched and is seen from behind when flying; he never faces you head-on.
+
+- **Click Pip** to open the Flurry menu next to him. It is the same menu as the tray icon: change the weather, set intensity, find your city, match real weather, switch window lights, put flakes behind windows, turn on **Calm mode**, pause Flurry or quit. You can also send the snowplow, clear drifts, remove snowballs and snowmen, and hide Pip from the desktop.
+- **He hops and flies.** Pip gives two to four quick hops at a time on the snow along the bottom of the screen, on the top edge of an open window or on its bottom edge (sill), then rests, pecks, preens or chirps. Every few seconds he flies to another window top or bottom edge, to a long horizontal line he sees on screen (a divider, a box border, a chat input bar) or down to the snow, leaving tiny footprints when he lands on snow. The ground sits above the Windows taskbar. If you close the window or the line he is perched on disappears, he flies down to the snow. To find those lines, Flurry takes a small local snapshot of each screen every few seconds while Pip chooses where to go; the image is never sent anywhere. There is no branch or perch window: Pip lives directly on your desktop.
+- **Grab Pip and throw him.** Drag him with the mouse. A short click opens the Flurry menu; a real drag picks him up and throws him with your motion. He lands on window edges or on the snow, gets dizzy when he hits the ground hard and then shakes it off.
+- **He changes outfit with the weather.** In snow he wears a red beanie and scarf, in rain a yellow raincoat hood, in a storm a blue hooded cape, with falling leaves an autumn leaf, with petals a pink flower, with fireflies two glowing lanterns, with meteors a star nightcap, in fog a teal scarf, with clouds a little cloud puff and in clear skies sunglasses. If it is cold he adds a scarf to outfits that have none. He blinks, hops and chirps.
+- **He reacts to real snowballs.** Roll a snowball or throw one in Flurry's snow and hit him: the bird is knocked off, tumbles, gets up after a moment and hops or flies away. Pip does not roll snowballs or build snowmen, and his panel has no snowball or snowman buttons; Flurry's own snow, balls and snowmen work as before.
+- **Calm mode** turns off his automatic hops and flights: he only rests, pecks, preens and chirps. Turn it on in the Flurry menu.
+- **Removing Pip.** Untick **Pip on desktop** in the Flurry menu. Pip disappears without leaving any window behind; tick **Pip on desktop** again to bring him back on the snow.
+- **Left-click the tray icon** opens the same Flurry menu. Turn off his weather announcements with **Pip notices**.
 
 ## Run from source on Windows or Linux
 
@@ -67,6 +81,8 @@ build/Flurry.app/Contents/MacOS/Flurry --test
 
 ## How it works
 
-On macOS, Flurry reads on-screen window bounds through Core Graphics and draws transparent overlays. It uses approximate corner radii and stores preferences locally. The editable SVG drawings are in `Artwork`. The build uses the pre-rendered files in `Resources`.
+On macOS, Flurry reads on-screen window bounds through Core Graphics and draws transparent overlays. It uses approximate corner radii and stores preferences locally. The editable SVG drawings are in `Artwork`. The build uses the pre-rendered files in `Resources`. Pip the great tit is drawn and animated with Qt vector paths in `desktop/tit.py`; the avatar and his weather lines live in `desktop/pip.py`; `Artwork/Pip.svg` and `Artwork/Pip.png` show the design.
 
 Windows uses DWM and Win32 for window positions. Linux reads X11 window geometry through python-xlib. Both ports use [Qt for Python](https://doc.qt.io/qtforpython-6/) and load the packaged Qt libraries dynamically.
+
+The optional **Real Weather** feature reads current conditions from Open-Meteo. Data by [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).

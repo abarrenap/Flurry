@@ -15,6 +15,27 @@ if sys.platform == 'win32':
     user.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
     dwm.DwmGetWindowAttribute.argtypes = [w.HWND, w.DWORD, c.c_void_p, w.DWORD]
 
+    class MONITORINFOEXW(c.Structure):
+        _fields_ = [('cbSize', w.DWORD), ('rcMonitor', w.RECT), ('rcWork', w.RECT),
+                    ('dwFlags', w.DWORD), ('szDevice', w.WCHAR * 32)]
+
+    monitor_proc = c.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, c.POINTER(w.RECT), w.LPARAM)
+    user.EnumDisplayMonitors.argtypes = [w.HDC, c.c_void_p, monitor_proc, w.LPARAM]
+    user.GetMonitorInfoW.argtypes = [w.HANDLE, c.POINTER(MONITORINFOEXW)]
+
+    def monitors():
+        result = []
+        @monitor_proc
+        def visit(hmon, _hdc, _rect, _data):
+            info = MONITORINFOEXW()
+            info.cbSize = c.sizeof(MONITORINFOEXW)
+            if user.GetMonitorInfoW(hmon, c.byref(info)):
+                r = info.rcMonitor
+                result.append((info.szDevice, r.left, r.top, r.right - r.left, r.bottom - r.top))
+            return True
+        user.EnumDisplayMonitors(None, None, visit, 0)
+        return result
+
     def frames(include_self=False):
         rows = []
         @callback
@@ -36,6 +57,9 @@ if sys.platform == 'win32':
 elif sys.platform.startswith('linux'):
     from Xlib import display, X, error
     connection = None
+
+    def monitors():
+        return []
 
     def frames(include_self=False):
         global connection
@@ -65,5 +89,8 @@ elif sys.platform.startswith('linux'):
                 continue
         return rows
 else:
+    def monitors():
+        return []
+
     def frames(include_self=False):
         return []
