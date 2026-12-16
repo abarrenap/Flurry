@@ -14,7 +14,7 @@ import time
 
 from PySide6.QtCore import Qt, QPointF, QRect, QRectF, QTimer
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen,
-                           QPixmap, QPolygonF, QTransform, QRegion)
+                           QPixmap, QTransform, QRegion)
 from PySide6.QtWidgets import QWidget
 
 TIT_SIDE = 0.34                     # bird scale: about 34 px tall

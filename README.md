@@ -81,7 +81,7 @@ build/Flurry.app/Contents/MacOS/Flurry --test
 
 ## How it works
 
-On macOS, Flurry reads on-screen window bounds through Core Graphics and draws transparent overlays. It uses approximate corner radii and stores preferences locally. The editable SVG drawings are in `Artwork`. The build uses the pre-rendered files in `Resources`. Pip the great tit is drawn and animated with Qt vector paths in `desktop/tit.py`; the popup panel and avatar live in `desktop/pip.py`; `Artwork/Pip.svg` and `Artwork/Pip.png` show the design.
+On macOS, Flurry reads on-screen window bounds through Core Graphics and draws transparent overlays. It uses approximate corner radii and stores preferences locally. The editable SVG drawings are in `Artwork`. The build uses the pre-rendered files in `Resources`. Pip the great tit is drawn and animated with Qt vector paths in `desktop/tit.py`; the avatar and his weather lines live in `desktop/pip.py`; `Artwork/Pip.svg` and `Artwork/Pip.png` show the design.
 
 Windows uses DWM and Win32 for window positions. Linux reads X11 window geometry through python-xlib. Both ports use [Qt for Python](https://doc.qt.io/qtforpython-6/) and load the packaged Qt libraries dynamically.
 

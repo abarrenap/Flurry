@@ -12,14 +12,14 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QSettings, QLockFile, QSize
 from PySide6.QtGui import (QColor, QPainter, QIcon, QPixmap, QRegion, QPen, QBrush,
                             QCursor, QRadialGradient, QLinearGradient, QPolygonF,
-                            QPainterPath, QActionGroup)
+                            QPainterPath)
 from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QMessageBox, QWidgetAction,
                                 QPushButton, QLabel, QButtonGroup, QDialog, QLineEdit,
                                 QListWidget, QVBoxLayout, QHBoxLayout)
 from windows import frames, monitors
 from weather import (WeatherService, outlook_from_open_meteo, parse_place, parse_places,
                      place_text, forecast_url, geocode_url, REFRESH_MS, RETRY_MS)
-from pip import PipPanel, pip_avatar, MODE_LINES
+from pip import pip_avatar, MODE_LINES
 from tit import TitActor, TitWindow
 
 ROOT = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
@@ -2975,25 +2975,6 @@ def test(scene,fixture):
     assert parse_place('not json') is None and parse_place('{"name":"x","latitude":999,"longitude":0}') is None
     assert 'latitude=40.4165' in forecast_url(places[0]).toString() and 'weather_code' in forecast_url(places[0]).toString()
     assert 'name=Madrid' in geocode_url('Madrid').toString()
-    panel=PipPanel()
-    calls=[]
-    panel.handlers={'set_mode':lambda i:calls.append(('mode',i)),'set_amount':lambda i:calls.append(('amount',i)),
-                    'set_flag':lambda k,v:calls.append(('flag',k,v)),'set_city':lambda:calls.append(('city',)),
-                    'refresh':lambda:calls.append(('refresh',)),
-                    'action':lambda n:calls.append(('action',n)),
-                    'hide_bird':lambda:calls.append(('hide_bird',)),'closed':lambda:None}
-    assert len(panel.mode_buttons)==10 and len(panel.amount_buttons)==3 and len(panel.flag_buttons)==6
-    panel.set_state(3,2,{'match':True,'lights':True,'behind':False,'mascot':True,'calm':False,'pause':False},'Live weather - 4 C','Madrid')
-    assert panel.mode_buttons[3].isChecked() and panel.amount_buttons[2].isChecked() and panel.flag_buttons['match'].isChecked()
-    assert panel.city_btn.text().startswith('City: Madrid')
-    panel.mode_buttons[5].click();panel.amount_buttons[0].click()
-    panel.flag_buttons['lights'].click();panel.flag_buttons['calm'].click();panel.flag_buttons['pause'].click()
-    assert not hasattr(panel,'play_snowman') and not hasattr(panel,'play_snowball') and not hasattr(panel,'play_ball')
-    assert 'hide_bird' in panel.action_buttons and 'home' not in panel.action_buttons
-    panel.action_buttons['remove'].click();panel.action_buttons['hide_bird'].click()
-    assert ('mode',5) in calls and ('amount',0) in calls and ('action','remove') in calls and ('hide_bird',) in calls
-    assert ('flag','lights',False) in calls and ('flag','calm',True) in calls and ('flag','pause',True) in calls
-    assert not panel.grab().isNull();panel.deleteLater()
     scene.reset();scene.config['mode']=0;scene.flakes=[];scene.clumps=[]
     scene.drag=None;scene.balls=[];scene.blade=None
     scene.edges={1:Ridge(60,240,720,120),0:scene.edges[0]}
@@ -3197,7 +3178,7 @@ def test(scene,fixture):
     scene.reset(); scene.config['mode']=0; scene.config['amount']=1
 
     # --- great tit: tiny art, outfits, hops, flights, grab, real snowballs and hide option ---
-    from tit import TitActor, TIT_W, TIT_H, HIT_RADIUS, render_actor
+    from tit import TitActor, HIT_RADIUS, render_actor
     class FakeTitWorld:
         def __init__(self):
             self.spawn=(820.0, 880.0)
@@ -3794,7 +3775,6 @@ def main():
         if TEST or not tray_ready:
             return
         mode=config['mode']
-        amount=config['amount']
         temp=weather_now['temperature'] if config.get('match') else None
         cold=mode==0 or (temp is not None and temp<=3)
         hot=temp is not None and temp>=28
