@@ -1202,6 +1202,7 @@ class Scene(QWidget):
         self.flakes = []
         self.snow_credit = 0.0
         self.snow_sequence = 0
+        self.ledge_hits = 0
         self.clumps = []
         self._drip = {}
         self.route = 0
@@ -1402,10 +1403,10 @@ class Scene(QWidget):
             if c.y>self.height()+40 or c.x<-60 or c.x>self.width()+60:
                 self.clumps.remove(c)
 
-    def below(self,x,y,end, snow=False):
+    def below(self,x,y,end, snow=False,skip=None):
         best=(float('inf'),None)
         for key,d in self.edges.items():
-            if d.x<=x<d.x+d.width:
+            if key!=skip and d.x<=x<d.x+d.width:
                 line=d.surface(x)
                 if line>=y-0.01 and line<=end+(d.snow[d.index(x)] if snow else 0) and line<best[0]:
                     best=(line,key)
@@ -2277,7 +2278,8 @@ class Scene(QWidget):
                 flakes.append([x,y,0,0,rand(1,3.5),0])
         keep = []
         for f in flakes:
-            x, y, vx, vy, r, mass = f
+            x, y, vx, vy, r, mass = f[:6]
+            skipped=f[6] if len(f)>6 else None
             wave = math.sin(self.tick*.045 + r*8)
             if mass:
                 vy = min(26, vy + .85)
@@ -2291,7 +2293,13 @@ class Scene(QWidget):
                     continue
                 end=y+fall
             if end > y:
-                line, key = self.below(x, y, end, True)
+                line, key = self.below(x,y,end,True,skipped)
+                # Count first contacts only. Never bypass the floor or a second window.
+                if key and not mass and skipped is None:
+                    self.ledge_hits+=1
+                    if self.ledge_hits%20==0:
+                        skipped=key
+                        line,key=self.below(x,y,end,True,skipped)
                 if key is not None:
                     d = self.edges[key]
                     i = d.index(x)
@@ -2304,7 +2312,7 @@ class Scene(QWidget):
                             d.snow[j] = max(d.snow[j], min(7 if key else 14, d.snow[j] + r*.055*(3 - abs(i - j))))
                     continue
             if end <= self.height() + 6:
-                keep.append([x, end, vx, vy, r, mass])
+                keep.append([x,end,vx,vy,r,mass,skipped])
         self.flakes = keep
 
     def _spawn_rain(self, layer, fresh):
@@ -2722,8 +2730,8 @@ class Scene(QWidget):
         for x,y,layer,length,mul in self.rain:
             self._paint_drop(p,x,y,layer,length)
         self._paint_splashes(p)
-        for x,y,vx,vy,r,mass in self.flakes:
-            dot(x,y,r,color)
+        for flake in self.flakes:
+            dot(flake[0],flake[1],flake[4],color)
         for x,y,r,_ in self.leaves:
             dot(x,y,r,color)
         for x,y,r,_ in self.petals:
@@ -3849,6 +3857,7 @@ def test(scene,fixture):
     scene.config['lights']=True
     assert sample(70,107).alpha()>0
     scene.config['lights']=False
+    scene.ledge_hits=0
     scene.flakes=[[200,88,0,0,2,0]]
     scene._step_snow(False)
     assert not scene.flakes and max(front.snow)==11 and max(back.snow)==11
@@ -3857,6 +3866,14 @@ def test(scene,fixture):
     scene.flakes=[[200,99,0,0,2,0]]
     scene._step_snow(False)
     assert not scene.flakes and any(front.snow) and not any(back.snow)
+    scene.ledge_hits=0
+    scene.flakes=[[200,99,0,0,2,0] for _ in range(100)]
+    scene._step_snow(False)
+    assert len(scene.flakes)==5 and all(f[6]==1 for f in scene.flakes)
+    scene.ledge_hits=19
+    for _ in range(45):
+        scene._step_snow(False)
+    assert not scene.flakes and any(back.snow) and scene.ledge_hits==19
     scene.snow_sequence=0
     scene.snow_credit=12
     scene._step_snow()
