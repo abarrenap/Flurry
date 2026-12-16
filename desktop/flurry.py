@@ -278,12 +278,12 @@ class Ridge:
     def index(self, x):
         return min(len(self.snow)-1, max(0, int((x-self.x)/5)))
 
-    def deposit(self,i,mass):
+    def deposit(self,i,mass,visible):
         # Keep falling chunks from building a spike under the window edge.
         for radius in (12,len(self.snow)):
             candidates=range(max(0,i-radius),min(len(self.snow),i+radius+1))
             while mass>1e-8:
-                j=min((k for k in candidates if self.snow[k]<MAX_PILE),
+                j=min((k for k in candidates if self.snow[k]<MAX_PILE and visible(k)),
                       key=lambda k:self.snow[k]+abs(k-i),default=None)
                 if j is None:
                     break
@@ -1201,7 +1201,7 @@ class Scene(QWidget):
         self.edges = {0:Ridge(0,self.floor_y(),self.width(),0)}
         self.flakes = []
         self.snow_credit = 0.0
-        self.snow_sequence = 0
+        self.side_countdown = self._wx_rng.randint(1,32)
         self.ledge_hits = 0
         self.clumps = []
         self._drip = {}
@@ -1246,7 +1246,7 @@ class Scene(QWidget):
         ox, oy = native_origin(self.screen)
         for key,x,y,w,h in rows:
             x,y,w,h = to_local(x,y,w,h,ox,oy,scale)
-            if w<90 or h<45 or y<1 or y>=self.height() or x+w<=0 or x>=self.width():
+            if w<90 or h<45 or y+h<=0 or y>=self.height() or x+w<=0 or x>=self.width():
                 continue
             d = self.edges.get(key)
             if d is None:
@@ -1355,7 +1355,7 @@ class Scene(QWidget):
                     gap=h-d.snow[j]
                     if gap>3.2:
                         amount=min(0.10*(gap-3.2),0.30,max(0.0,limit-d.snow[j]))
-                        if amount>0.001:
+                        if amount>0.001 and self.exposed_bin(key,j) and self.exposed_bin(key,i):
                             changes[i]-=amount
                             changes[j]+=amount
             if any(changes):
@@ -1364,7 +1364,7 @@ class Scene(QWidget):
                         d.snow[i]=max(0.0,d.snow[i]+c)
             if key!=0 and n>=2:
                 for side,h in ((-1,d.snow[0]),(1,d.snow[-1])):
-                    if h>4.2:
+                    if h>4.2 and self.exposed_bin(key,0 if side<0 else n-1):
                         acc=self._drip.get((key,side),0.0)+0.0055*(h-4.2)
                         if acc>=1.0:
                             acc-=1.0
@@ -1394,7 +1394,7 @@ class Scene(QWidget):
                 if key is not None:
                     d=self.edges[key]
                     i=d.index(c.x)
-                    c.mass=d.deposit(i,c.mass)
+                    c.mass=d.deposit(i,c.mass,lambda j:self.exposed_bin(key,j))
                     if c.mass>1e-8 and key:
                         c.y=d.y+12
                         continue
@@ -1403,13 +1403,31 @@ class Scene(QWidget):
             if c.y>self.height()+40 or c.x<-60 or c.x>self.width()+60:
                 self.clumps.remove(c)
 
+    def exposed(self,key,x):
+        if not key:
+            return True
+        y=self.edges[key].surface(x)
+        # Native frames are front to back. Even a skipped ledge still hides
+        # the windows behind its body.
+        for other,cover in self.edges.items():
+            if other==key:
+                break
+            if other and cover.x<=x<cover.x+cover.width and cover.y<=y<cover.y+cover.height:
+                return False
+        return True
+
+    def exposed_bin(self,key,i):
+        d=self.edges[key]
+        return self.exposed(key,d.x+min(d.width-.5,5*i+2.5))
+
     def below(self,x,y,end, snow=False,skip=None):
         best=(float('inf'),None)
         for key,d in self.edges.items():
-            if key!=skip and d.x<=x<d.x+d.width:
+            if d.y>=1 and key!=skip and d.x<=x<d.x+d.width:
                 line=d.surface(x)
                 if line>=y-0.01 and line<=end+(d.snow[d.index(x)] if snow else 0) and line<best[0]:
-                    best=(line,key)
+                    if not snow or self.exposed(key,x):
+                        best=(line,key)
         return best
 
     def send(self,key=0,x=-5):
@@ -2270,17 +2288,18 @@ class Scene(QWidget):
             self.snow_credit-=count
             for _ in range(min(count,max(0,target-n_snow))):
                 # Use part of the existing snowfall budget at the upwind edge.
-                self.snow_sequence+=1
-                if self.snow_sequence%12==0:
-                    x,y=-4,rand(0,self.height()*.33)
+                self.side_countdown-=1
+                if self.side_countdown<=0:
+                    self.side_countdown=self._wx_rng.randint(16,48)
+                    x,y=rand(-15,-4),rand(0,self.floor_y()-12)
                 else:
                     x,y=rand(0,self.width()),-5
-                flakes.append([x,y,0,0,rand(1,3.5),0])
+                # Give each falling flake its own drift and sway phase.
+                flakes.append([x,y,rand(.09,.50),rand(0,math.tau),rand(1,3.5),0])
         keep = []
         for f in flakes:
             x, y, vx, vy, r, mass = f[:6]
             skipped=f[6] if len(f)>6 else None
-            wave = math.sin(self.tick*.045 + r*8)
             if mass:
                 vy = min(26, vy + .85)
                 x = max(0, min(self.width() - 1, x + vx))
@@ -2288,7 +2307,8 @@ class Scene(QWidget):
                 vx *= .97
             else:
                 fall=.85*r
-                x+=fall*(.32+.18*wave)
+                wave=math.sin(self.tick*(.023+.009*r)+vy)
+                x+=fall*((vx or .32)+.23*wave)
                 if x-r>self.width():
                     continue
                 end=y+fall
@@ -2304,11 +2324,13 @@ class Scene(QWidget):
                     d = self.edges[key]
                     i = d.index(x)
                     if mass:
-                        excess=d.deposit(i,mass)
+                        excess=d.deposit(i,mass,lambda j:self.exposed_bin(key,j))
                         if excess>1e-8 and key:
                             keep.append([x,d.y+12,vx,vy,r,excess])
                     else:
                         for j in range(max(0, i - 2), min(len(d.snow), i + 3)):
+                            if not self.exposed_bin(key,j):
+                                continue
                             d.snow[j] = max(d.snow[j], min(7 if key else 14, d.snow[j] + r*.055*(3 - abs(i - j))))
                     continue
             if end <= self.height() + 6:
@@ -2699,7 +2721,7 @@ class Scene(QWidget):
                 draw_snow_cap(p,d.x,d.y,d.width,d.height,d.snow,color,key if isinstance(key,int) else 0)
             if d.litter:
                 draw_litter(p,d)
-            if key and self.config['lights']:
+            if key and d.y>=1 and self.config["lights"]:
                 p.setPen(Qt.NoPen)
                 for i in range(d.width//26):
                     cx=d.x+13+i*26
@@ -3873,12 +3895,22 @@ def test(scene,fixture):
     scene.ledge_hits=19
     for _ in range(45):
         scene._step_snow(False)
-    assert not scene.flakes and any(back.snow) and scene.ledge_hits==19
-    scene.snow_sequence=0
+    assert len(scene.flakes)==5 and not any(back.snow) and scene.ledge_hits==19
+    lower=Ridge(120,340,380,100)
+    scene.edges={1:front,2:back,3:lower,0:scene.edges[0]}
+    for _ in range(110):
+        scene._step_snow(False)
+    assert not scene.flakes and any(lower.snow) and not any(back.snow)
+    scene.flakes=[[350,159,0,0,2,0]]
+    scene.ledge_hits=0
+    scene._step_snow(False)
+    assert not scene.flakes and any(back.snow) and not any(back.snow[:30])
+    scene.side_countdown=1
     scene.snow_credit=12
     scene._step_snow()
     assert any(x<0 and y>=0 for x,y,*_ in scene.flakes)
     assert sum(f[1]<0 for f in scene.flakes)>=11
+    assert len(set(f[2] for f in scene.flakes))>1
     scene.flakes=[[-4,10,0,0,2,0],[scene.width()+5,10,0,0,2,0]]
     for _ in range(20):
         scene.tick+=1
