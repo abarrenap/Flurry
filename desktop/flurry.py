@@ -1128,8 +1128,9 @@ class Input(QWidget):
         if e.button()==Qt.LeftButton:
             if self.dismiss_panel:
                 self.dismiss_panel()
-            self.scene.press(self.scene_point(e.position()))
-            if self.scene.drag=='truck':
+            if self.scene.drag is None:
+                self.scene.press(self.scene_point(e.position()))
+            if self.scene.drag=='truck' or isinstance(self.scene.drag,Ball):
                 self.grabMouse()
 
     def mouseDoubleClickEvent(self, e):
@@ -1139,6 +1140,8 @@ class Input(QWidget):
         b = self.scene.ball_at(self.scene_point(e.position()))
         if b:
             self.scene.pop_ball(b)
+        elif e.button()==Qt.LeftButton:
+            self.mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
         if self.scene.drag:
@@ -1175,6 +1178,7 @@ class Scene(QWidget):
         self.drag = None
         self.last = QPointF()
         self.pointer = None
+        self.floor_button = None
         self._visual_sig = None
         self._mask_sig = None
         self._sprites = {}
@@ -1209,6 +1213,7 @@ class Scene(QWidget):
         self.facing=1
         self.birds.clear()
         self.edges = {0:Ridge(0,self.floor_y(),self.width(),0)}
+        self.brushed_floor={}
         self.flakes = []
         self.snow_credit = 0.0
         self.side_countdown = self._wx_rng.randint(1,32)
@@ -1821,7 +1826,11 @@ class Scene(QWidget):
 
     def release(self,p):
         b=self.drag
-        b=self.drag
+        # A short drag can start and end between two physics updates.
+        if isinstance(b,Ball) and b.radii==[3]:
+            if (p-self.last).manhattanLength()>0:
+                self.move_object(p)
+            self._follow_drag()
         self.drag=None
         if isinstance(b,Penguin):
             now=time.monotonic()
@@ -1851,8 +1860,6 @@ class Scene(QWidget):
                 return
             self.send(self.target(p),max(0,min(self.width()-1,p.x())))
             return
-        self._follow_drag()
-        self.drag=None
         self.drag_goal=None
         if not isinstance(b,Ball) or b not in self.balls:
             self.drag_vel=(0.0,0.0)
@@ -2561,12 +2568,63 @@ class Scene(QWidget):
                             continue
                         touched.add((key,j))
                         take=d.snow[j]*(.48-.12*abs(i-j))
+                        if not key:
+                            # Preserve the pre-hover target for the next half second.
+                            old=self.brushed_floor.get(j,(0,0))[0]
+                            self.brushed_floor[j]=(max(old,d.snow[j]),self.tick+15)
+                            # Keep a thin base under the pointer for click-and-roll.
+                            take=min(take,max(0,d.snow[j]-1.5))
+                            if take<=0:
+                                continue
                         side=1 if j>i or (j==i and dx>=0) else -1
                         self.scatter(d.x+j*5,base-d.snow[j],take,side*2+max(-3,min(3,dx/8)))
                         d.snow[j]-=take
                     break
                 if key and d.y<=y<d.y+d.height and y<self.floor_y()-14:
                     break
+
+    def floor_hit_height(self,i,depth):
+        if depth<.2:
+            return 0
+        recent=self.brushed_floor.get(i,(0,0))[0]
+        return max(6,math.ceil(max(depth,recent))+2)
+
+    def floor_press(self,pos,down):
+        # macOS may route the initial press to the Dock or the window behind
+        # a changing mask. Only start on a new press over actual floor snow.
+        previous=self.floor_button
+        self.floor_button=down
+        if self.drag is not None:
+            if isinstance(self.drag,Ball):
+                if down:
+                    self.move_object(QPointF(pos))
+                elif previous:
+                    self.release(QPointF(pos))
+            return
+        if not down or previous is not False or not self.rect().contains(pos):
+            return
+        floor=self.edges[0]
+        if pos.y()>=floor.y or pos.y()<floor.y-48:
+            return
+        if self.notifications.contains(pos) or QApplication.activeModalWidget():
+            return
+        widget=QApplication.widgetAt(self.mapToGlobal(pos))
+        if widget not in (None,self.input,self):
+            return
+        if self.blade and self.truck_box().contains(QPointF(pos)):
+            return
+        if any(b.box().contains(QPointF(pos)) for b in self.birds):
+            return
+        depth=floor.snow[floor.index(pos.x())]
+        snow=floor.y-pos.y()<=self.floor_hit_height(floor.index(pos.x()),depth)
+        ball=self.ball_at(QPointF(pos))
+        if ball is None and (not snow or self.config['mode']!=0):
+            return
+        if self.config.get('behind') and ball is None and any(
+                k and d.x<=pos.x()<d.x+d.width and d.y<=pos.y()<d.y+d.height
+                for k,d in self.edges.items()):
+            return
+        self.press(QPointF(pos))
 
     def _animating(self, mode):
         return bool(self.config["lights"] or self.flakes or self.clumps or self.pops or self.prints or self.rain or self.splashes
@@ -2582,8 +2640,13 @@ class Scene(QWidget):
                 self.edges[0].y=fy
         mode=self.config['mode']
         self._sync_mode(mode)
+        if self.brushed_floor:
+            self.brushed_floor={i:t for i,t in self.brushed_floor.items() if t[1]>self.tick}
         position=self.mapFromGlobal(QCursor.pos())
-        if self.pointer is not None and not self.drag and not TEST and mode==0:
+        if sys.platform=="darwin" and not TEST:
+            from AppKit import NSEvent
+            self.floor_press(position,bool(NSEvent.pressedMouseButtons() & 1))
+        if self.pointer is not None and not self.drag and not TEST and mode==0 and not self.floor_button:
             self.brush_snow(self.pointer,position)
         self.pointer=position
         self.push()
@@ -2618,7 +2681,7 @@ class Scene(QWidget):
         snow=()
         if self.config['mode']==0:
             snow=tuple((key,int(d.x),int(d.y),d.width,d.height,
-                        tuple((int(d.y-h),math.ceil(h)) if h>=1 else None for h in d.snow))
+                        tuple(math.ceil(h) if key else self.floor_hit_height(i,h) for i,h in enumerate(d.snow)))
                        for key,d in self.edges.items())
         return (self.config['mode']==0,snow,tuple(ball_shapes(b) for b in self.balls),
                 tuple(b.box().toAlignedRect().getRect() for b in self.birds),
@@ -2631,11 +2694,11 @@ class Scene(QWidget):
             for key,d in self.edges.items():
                 rects=[]
                 for i,h in enumerate(d.snow):
-                    if h<1:
+                    if h<(1 if key else .2):
                         continue
                     x=int(d.x+i*5)
-                    top=int(d.y-h)
-                    height=math.ceil(h)
+                    height=math.ceil(h) if key else self.floor_hit_height(i,h)
+                    top=int(d.y)-height
                     if rects and rects[-1][0]+rects[-1][2]==x and rects[-1][1]==top and rects[-1][3]==height:
                         prev=rects[-1]
                         rects[-1]=(prev[0],top,prev[2]+5,height)
@@ -4101,6 +4164,43 @@ def main():
                 s.physics()
                 assert ball.y<floor.y
                 mouse(QEvent.MouseButtonRelease,cx+50,cy-80)
+                s.balls=[]
+                floor.snow=[8.]*len(floor.snow)
+                start=QPoint(160,int(floor.y)-8)
+                for _ in range(8):
+                    s.brush_snow(QPoint(158,fy),QPoint(160,fy))
+                assert s.build_mask().contains(start)
+                # No Qt press, move, release or intermediate physics tick.
+                s.floor_press(start,False)
+                s.floor_press(start,True)
+                assert isinstance(s.drag,Ball)
+                s.floor_press(QPoint(260,fy),False)
+                assert s.drag is None and len(s.balls)==1 and s.balls[0].radii[0]>3
+                s.balls=[]
+                s.floor_press(QPoint(160,fy-80),True)
+                s.floor_press(start,True)
+                s.floor_press(start,False)
+                assert s.drag is None and not s.balls
+                mouse(QEvent.MouseButtonPress,300,fy)
+                mouse(QEvent.MouseButtonRelease,375,fy)
+                assert len(s.balls)==1 and s.balls[0].radii[0]>3
+                if sys.platform=="darwin":
+                    import objc
+                    from AppKit import NSEvent, NSLeftMouseDown, NSLeftMouseDragged, NSLeftMouseUp
+                    s.balls=[]
+                    s.update_input_mask()
+                    app.processEvents()
+                    view=objc.objc_object(c_void_p=int(s.input.winId()))
+                    win=view.window()
+                    # Deliver native events only to this test window, using bottom-left coordinates.
+                    for kind,x in ((NSLeftMouseDown,400),(NSLeftMouseDragged,470),(NSLeftMouseUp,470)):
+                        local=s.input.mapFromGlobal(s.mapToGlobal(QPoint(x,fy)))
+                        point=(local.x(),s.input.height()-local.y())
+                        event=NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+                            kind,point,0,time.monotonic(),win.windowNumber(),None,1,1,1.0)
+                        win.sendEvent_(event)
+                    app.processEvents()
+                    assert len(s.balls)==1 and s.balls[0].radii[0]>3 and not s.drag
                 s.input.setGeometry(original)
                 s.balls=[]
                 s.send(0,350)
