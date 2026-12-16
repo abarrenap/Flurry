@@ -1201,6 +1201,7 @@ class Scene(QWidget):
         self.edges = {0:Ridge(0,self.floor_y(),self.width(),0)}
         self.flakes = []
         self.snow_credit = 0.0
+        self.snow_sequence = 0
         self.clumps = []
         self._drip = {}
         self.route = 0
@@ -2267,7 +2268,13 @@ class Scene(QWidget):
             count=int(self.snow_credit)
             self.snow_credit-=count
             for _ in range(min(count,max(0,target-n_snow))):
-                flakes.append([rand(0,self.width()),-5,0,0,rand(1,3.5),0])
+                # Use part of the existing snowfall budget at the upwind edge.
+                self.snow_sequence+=1
+                if self.snow_sequence%12==0:
+                    x,y=-4,rand(0,self.height()*.33)
+                else:
+                    x,y=rand(0,self.width()),-5
+                flakes.append([x,y,0,0,rand(1,3.5),0])
         keep = []
         for f in flakes:
             x, y, vx, vy, r, mass = f
@@ -2278,8 +2285,11 @@ class Scene(QWidget):
                 end = y + vy
                 vx *= .97
             else:
-                x = (x + wave*.7 + .45) % self.width()
-                end = y + .85*r
+                fall=.85*r
+                x+=fall*(.32+.18*wave)
+                if x-r>self.width():
+                    continue
+                end=y+fall
             if end > y:
                 line, key = self.below(x, y, end, True)
                 if key is not None:
@@ -3847,9 +3857,16 @@ def test(scene,fixture):
     scene.flakes=[[200,99,0,0,2,0]]
     scene._step_snow(False)
     assert not scene.flakes and any(front.snow) and not any(back.snow)
-    scene.snow_credit=1
+    scene.snow_sequence=0
+    scene.snow_credit=12
     scene._step_snow()
-    assert scene.flakes and all(f[1]<0 for f in scene.flakes)
+    assert any(x<0 and y>=0 for x,y,*_ in scene.flakes)
+    assert sum(f[1]<0 for f in scene.flakes)>=11
+    scene.flakes=[[-4,10,0,0,2,0],[scene.width()+5,10,0,0,2,0]]
+    for _ in range(20):
+        scene.tick+=1
+        scene._step_snow(False)
+    assert len(scene.flakes)==1 and 0<scene.flakes[0][0]<scene.flakes[0][1]
     scene.reset()
     Path('passed.txt').write_text('Menu, ten previews, controls, truck, penguin slide, dodge, throw, double-click, edge stops, manual jump, automatic mode, native window, plow, snow transfer, rolling, stacking, impact, drawing, mask, settings, lock, coordinates, weather, Pip, great tit, hops, flight, footprints, snowball reactions, hide Pip, unlimited balls, snow drip, varied snowmen, collisions, explosion, throw, settling, weather base, rain and storm passed')
 
