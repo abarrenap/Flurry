@@ -26,9 +26,9 @@ The desktop ports approximate window corners. The **Flakes behind windows** swit
 
 - Open Flurry from the menu bar or system tray, or click Pip, to change the weather, adjust intensity, turn on festive lights or pause. Select **Weather** to browse the ten illustrated scenes. Pick an intensity, turn on window lights or pause directly in the main panel.
 - Choose **Real Weather > Match Real Weather** to follow the current conditions in your city. Choose **Set City...** to find your city. It uses Open-Meteo, needs no account or API key and asks for no location permission. Pip announces weather changes with a small note above him; turn this off with **Pip Notices**.
-- Choose **Snow**. Drag through accumulated snow to roll a ball. The ball collects snow across its full width and has no size limit. Balls collide and push each other instead of passing through. Snow hangs over window corners, slides off tall piles and drips in chunks onto windows below.
+- Choose **Snow**. Drag through accumulated snow to roll a ball. The ball collects snow across its full width. **Limit snowballs to 30** caps the diameter at 30 logical pixels by default. Switch it off for unlimited growth. Move the pointer through a drift without clicking to brush snow aside. Balls collide and push each other instead of passing through. Snow hangs over window corners, slides off tall piles and drips in chunks onto windows below.
 - Click **Snowmen** to switch styles. **Classic** (default) takes three balls, largest at the bottom and smallest on top. **Quirky** accepts two to four balls of any size and assigns a random design. Flurry remembers your choice. Dragging has inertia: release a ball or a snowman to throw it. A thrown ball knocks a snowman apart. Double-click a ball or snowman to burst it into snow.
-- Choose **Send Snowplow** and drag the truck onto a window. The blade starts at the pointer and clears to the right. Snow spills over the edge and the truck waits there until you move it or the window disappears.
+- Choose **Send Snowplow** and drag the truck onto a window. The blade starts at the pointer and clears to the right. The blade pushes a pile up to 24 pixels high. Snow spills over the edge and the truck waits there until you move it or the window disappears.
 
 ## Meet Pip, your great tit
 

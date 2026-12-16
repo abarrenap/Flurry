@@ -53,8 +53,9 @@ rand = random.uniform
 TEST = '--test' in sys.argv
 FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
          Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+MAX_PILE = 24.0
 DEFAULTS = {'mode': 0, 'amount': 1, 'lights': False, 'behind': False, 'penguins': True,
-            'match': False, 'mascot': True, 'calm': False, 'bird': True, 'quirky': False}
+            'match': False, 'mascot': True, 'calm': False, 'bird': True, 'quirky': False, 'limit_balls': True}
 DIALOG_QSS = """
 QDialog { background-color: #101d35; }
 QLabel { color: #dce8f8; font-family: "Segoe UI"; font-size: 12.5px; }
@@ -260,11 +261,26 @@ class Ridge:
     litter: list = field(default_factory=list)
 
     def __post_init__(self):
-        self.edge_mass = {-1:0.,1:0.}
         self.snow = [0.] * math.ceil(self.width/5)
 
     def index(self, x):
         return min(len(self.snow)-1, max(0, int((x-self.x)/5)))
+
+    def deposit(self,i,mass):
+        # Keep falling chunks from building a spike under the window edge.
+        for radius in (12,len(self.snow)):
+            candidates=range(max(0,i-radius),min(len(self.snow),i+radius+1))
+            while mass>1e-8:
+                j=min((k for k in candidates if self.snow[k]<MAX_PILE),
+                      key=lambda k:self.snow[k]+abs(k-i),default=None)
+                if j is None:
+                    break
+                add=min(mass,MAX_PILE-self.snow[j])
+                self.snow[j]+=add
+                mass-=add
+            if mass<=1e-8:
+                break
+        return mass
 
     def surface(self, x):
         r = 10 if self.height else 0
@@ -1057,6 +1073,7 @@ class Input(QWidget):
     def __init__(self, scene):
         super().__init__(None, FLAGS)
         self.scene = scene
+        self.dismiss_panel = None
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
@@ -1089,7 +1106,11 @@ class Input(QWidget):
 
     def mousePressEvent(self, e):
         if e.button()==Qt.LeftButton:
+            if self.dismiss_panel:
+                self.dismiss_panel()
             self.scene.press(e.position())
+            if self.scene.drag=='truck':
+                self.grabMouse()
 
     def mouseDoubleClickEvent(self, e):
         if self.scene.blade and self.scene.truck_box().contains(e.position()):
@@ -1104,6 +1125,8 @@ class Input(QWidget):
             self.scene.move_object(e.position())
 
     def mouseReleaseEvent(self, e):
+        if QWidget.mouseGrabber() is self:
+            self.releaseMouse()
         self.scene.release(e.position())
 
 
@@ -1118,7 +1141,6 @@ class Scene(QWidget):
         self.config = config
         self.input = Input(self)
         self.truck = QPixmap(str(ROOT/'Plow.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Plow.png'))
-        self._truck_region = self.build_truck_region()
         self.penguin=QPixmap(str(ROOT/'Penguin.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Penguin.png'))
         self.glide=QPixmap(str(ROOT/'Glide.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Glide.png'))
         self.birds=[]
@@ -1138,23 +1160,6 @@ class Scene(QWidget):
         self._last_mode = None
         self._wx_rng = random.Random(1)
         self.reset()
-
-    def build_truck_region(self):
-        box = QRect(0, 0, 116, 58)
-        if self.truck.isNull():
-            return QRegion(box)
-        img = self.truck.toImage().scaled(box.width(), box.height(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-        region = QRegion()
-        for y in range(box.height()):
-            start = None
-            for x in range(box.width() + 1):
-                on = x < box.width() and img.pixelColor(x, y).alpha() > 8
-                if on and start is None:
-                    start = x
-                elif not on and start is not None:
-                    region |= QRect(start, y, x - start, 1)
-                    start = None
-        return region if not region.isEmpty() else QRegion(box)
 
     def showEvent(self,event):
         super().showEvent(event)
@@ -1189,7 +1194,6 @@ class Scene(QWidget):
         self.blade = None
         self.parked = False
         self.fall = 0
-        self.load = 0
         self.pops = []
         self.prints = []
         self.rain = []
@@ -1236,7 +1240,6 @@ class Scene(QWidget):
                 new = Ridge(x,y,w,h)
                 left_items = []
                 right_items = []
-                new.edge_mass=d.edge_mass
                 for i,m in enumerate(d.snow):
                     if m<=0:
                         continue
@@ -1326,7 +1329,7 @@ class Scene(QWidget):
             n=len(d.snow)
             if n<3 or not any(d.snow):
                 continue
-            limit=22 if key==0 else 11
+            limit=14 if key==0 else 7
             changes=[0.0]*n
             for i,h in enumerate(d.snow):
                 if h<=4.0:
@@ -1376,16 +1379,10 @@ class Scene(QWidget):
                 if key is not None:
                     d=self.edges[key]
                     i=d.index(c.x)
-                    lo=max(0,i-12)
-                    hi=min(len(d.snow),i+13)
-                    remaining=c.mass
-                    guard=0
-                    while remaining>1e-6 and guard<60:
-                        guard+=1
-                        j=min(range(lo,hi),key=lambda j:d.snow[j]+abs(j-i)*1.3)
-                        add=min(remaining,2.0)
-                        d.snow[j]+=add
-                        remaining-=add
+                    c.mass=d.deposit(i,c.mass)
+                    if c.mass>1e-8 and key:
+                        c.y=d.y+12
+                        continue
                     self.clumps.remove(c)
                     continue
             if c.y>self.height()+40 or c.x<-60 or c.x>self.width()+60:
@@ -1413,7 +1410,7 @@ class Scene(QWidget):
 
     def target(self,p):
         for key,d in self.edges.items():
-            if d.x<=p.x()<d.x+d.width and d.y-22<=p.y()<d.y+d.height:
+            if key and d.x<=p.x()<d.x+d.width and d.y-32<=p.y()<d.y+d.height:
                 return key
         return 0
 
@@ -1496,23 +1493,17 @@ class Scene(QWidget):
                 mass+=sum(math.pi*r*r/5 for r in b.radii)
                 self.balls.remove(b)
         distance=len(d.snow)-1-i if dx>0 else i
-        if not distance:
-            if d.height:
-                mass+=d.edge_mass[dx]
-                d.edge_mass[dx]=0
-                if mass:
-                    edge=d.x+d.width+1 if dx>0 else d.x-1
-                    self.scatter(max(0,min(self.width()-1,edge)),d.y+1,mass,dx*1.3)
-            return
         for step in range(1,distance+1):
             if mass<=0:
                 break
             j=i+dx*step
-            moved=min(mass,max(0,max(22,47-step*1.6)-d.snow[j]))
+            moved=min(mass,max(0,max(20,MAX_PILE-(step-1)*.85)-d.snow[j]))
             d.snow[j]+=moved
             mass-=moved
-        if d.height:
-            d.edge_mass[dx]+=mass
+        # Spill excess as soon as the advancing pile reaches the edge.
+        if mass>0 and d.height:
+            edge=d.x+d.width+1 if dx>0 else d.x-1
+            self.scatter(max(0,min(self.width()-1,edge)),d.y+1,mass,dx*1.3)
         for step in range(1,min(30,distance)):
             j=i+dx*step
             delta=max(0,(d.snow[j]-d.snow[j+dx]-3)*.5)
@@ -1617,8 +1608,6 @@ class Scene(QWidget):
             elif x>self.width()+115:
                 self.blade=None
         elif x>=d.x:
-            i=d.index(x)
-            self.load+=d.snow[i]
             if d.litter:
                 d.litter=[l for l in d.litter if not (x-8<=d.x+l[0]<=x+18)]
             self.sweep_blade(d,x,y,1)
@@ -1702,6 +1691,9 @@ class Scene(QWidget):
         dx,dy=nx-ox,ny-oy
         length=max(1,int(math.hypot(dx,dy)))
         mass=((b.radii[0]-3)/12)**2*900
+        capacity=900 if self.config['limit_balls'] else math.inf
+        if mass>=capacity:
+            return
         half=max(2.5,b.radii[0])
         for k in range(0,length+1,3):
             t=k/length
@@ -1715,8 +1707,9 @@ class Scene(QWidget):
                 hit=False
                 for i in range(i0,i1+1):
                     if d.snow[i]>0 and d.y-d.snow[i]-14<=cy<=d.y+14:
-                        mass+=d.snow[i]*5
-                        d.snow[i]=0.0
+                        take=min(d.snow[i],max(0,capacity-mass)/5)
+                        mass+=take*5
+                        d.snow[i]-=take
                         hit=True
                 if hit:
                     break
@@ -2276,18 +2269,18 @@ class Scene(QWidget):
                 # Full ledges let foreground flakes keep falling across the window.
                 if key and not mass and not self.config.get('behind'):
                     ridge=self.edges[key]
-                    if ridge.snow[ridge.index(x)]>=10.99:
+                    if ridge.snow[ridge.index(x)]>=6.99:
                         key=None
                 if key is not None:
                     d = self.edges[key]
                     i = d.index(x)
                     if mass:
-                        indices = range(max(0, i - 15), min(len(d.snow), i + 16))
-                        j = min(indices, key=lambda j: d.snow[j] + abs(i - j))
-                        d.snow[j] += mass
+                        excess=d.deposit(i,mass)
+                        if excess>1e-8 and key:
+                            keep.append([x,d.y+12,vx,vy,r,excess])
                     else:
                         for j in range(max(0, i - 2), min(len(d.snow), i + 3)):
-                            d.snow[j] = max(d.snow[j], min(11 if key else 22, d.snow[j] + r*.14*(3 - abs(i - j))))
+                            d.snow[j] = max(d.snow[j], min(7 if key else 14, d.snow[j] + r*.055*(3 - abs(i - j))))
                     continue
             if end <= self.height() + 6:
                 keep.append([x, end, vx, vy, r, mass])
@@ -2456,6 +2449,37 @@ class Scene(QWidget):
         elif mode in (7, 8):
             self._step_fog(mode)
 
+    def brush_snow(self,start,end):
+        dx,dy=end.x()-start.x(),end.y()-start.y()
+        length=math.hypot(dx,dy)
+        if not length or not self.rect().contains(end):
+            return
+        # Sample the path between frames, disturbing each snow column once.
+        steps=min(48,math.ceil(length/5))
+        touched=set()
+        for step in range(1,steps+1):
+            x=start.x()+dx*step/steps
+            y=start.y()+dy*step/steps
+            if self.blade and self.truck_box().adjusted(-12,-4,12,4).contains(QPointF(x,y)):
+                continue
+            for key,d in self.edges.items():
+                if not d.x<=x<d.x+d.width:
+                    continue
+                i=d.index(x)
+                base=d.surface(x)
+                if base-d.snow[i]-4<=y<=base+2:
+                    for j in range(max(0,i-2),min(len(d.snow),i+3)):
+                        if (key,j) in touched or d.snow[j]<.2:
+                            continue
+                        touched.add((key,j))
+                        take=d.snow[j]*(.48-.12*abs(i-j))
+                        side=1 if j>i or (j==i and dx>=0) else -1
+                        self.scatter(d.x+j*5,base-d.snow[j],take,side*2+max(-3,min(3,dx/8)))
+                        d.snow[j]-=take
+                    break
+                if key and d.y<=y<d.y+d.height and y<self.floor_y()-14:
+                    break
+
     def _animating(self, mode):
         return bool(self.config["lights"] or self.flakes or self.clumps or self.pops or self.prints or self.rain or self.splashes
                     or self.leaves or self.petals or self.fireflies or self.meteors or self.fog
@@ -2471,18 +2495,8 @@ class Scene(QWidget):
         mode=self.config['mode']
         self._sync_mode(mode)
         position=self.mapFromGlobal(QCursor.pos())
-        if self.pointer is not None and not self.drag and not TEST:
-            dx=position.x()-self.pointer.x()
-            if abs(dx)>10 and self.rect().contains(position):
-                for d in self.edges.values():
-                    if d.x<=position.x()<d.x+d.width and abs(d.y-position.y())<22:
-                        i=d.index(position.x())
-                        if position.y()<d.y-d.snow[i]:
-                            for j in range(max(0,i-5),min(len(d.snow),i+6)):
-                                if d.snow[j]>0:
-                                    self.scatter(d.x+j*5,d.y-d.snow[j],d.snow[j],max(-6,min(6,dx/8)))
-                                    d.snow[j]=0
-                        break
+        if self.pointer is not None and not self.drag and not TEST and mode==0:
+            self.brush_snow(self.pointer,position)
         self.pointer=position
         self.push()
         self.physics()
@@ -2506,7 +2520,7 @@ class Scene(QWidget):
                        tuple((round(l[0],1),l[2]) for l in d.litter)) for k,d in self.edges.items()),
                 tuple((round(b.x,2),round(b.y,2),b.seed,tuple(b.radii),round(b.squash,3)) for b in self.balls),
                 None if self.blade is None else (self.blade[0],self.blade[1]),
-                self.load,self.drag=='truck',
+                self.drag=='truck',
                 tuple((round(b.x,1),round(b.y,1),b.slide) for b in self.birds),
                 tuple((round(c.x,1),round(c.y,1),round(c.r,1)) for c in self.clumps),
                 tuple((round(p[0],1),round(p[1],1),p[2]) for p in self.pops),
@@ -2520,7 +2534,7 @@ class Scene(QWidget):
                        for key,d in self.edges.items())
         return (self.config['mode']==0,snow,tuple(ball_shapes(b) for b in self.balls),
                 tuple(b.box().toAlignedRect().getRect() for b in self.birds),
-                None if not self.blade else (int(self.blade[0]),int(self.blade[1])))
+                None if not self.blade else (int(self.blade[0]),int(self.blade[1]),self.facing))
 
     def build_mask(self):
         mask=QRegion()
@@ -2543,7 +2557,7 @@ class Scene(QWidget):
                     ridge=QRegion()
                     for r in rects:
                         ridge|=QRect(*r)
-                    if not occluders.isEmpty():
+                    if (key or self.config.get("behind")) and not occluders.isEmpty():
                         ridge=ridge.subtracted(occluders)
                     mask|=ridge
                 if key!=0:
@@ -2554,7 +2568,7 @@ class Scene(QWidget):
         for bird in self.birds:
             mask|=QRegion(bird.box().toAlignedRect())
         if self.blade:
-            mask|=self._truck_region.translated(int(self.blade[0])-108,int(self.blade[1])-58)
+            mask|=self.truck_box().toAlignedRect()
         return mask.intersected(QRegion(self.rect()))
 
     def update_input_mask(self):
@@ -2648,7 +2662,8 @@ class Scene(QWidget):
         p.save()
         region=QRegion(self.rect())
         for key,d in self.edges.items():
-            p.setClipRegion(region)
+            # Floor snow and the blade share the foreground, including over a maximized window.
+            p.setClipRegion(region if key or self.config.get('behind') else QRegion(self.rect()))
             if key and self.wet.get(key,0.0)>0.03:
                 draw_wet_rim(p,d,self.wet[key])
             if any(d.snow):
@@ -3166,6 +3181,7 @@ def test(scene,fixture):
         from AppKit import NSStatusWindowLevel
         overlay=objc.objc_object(c_void_p=int(scene.winId())).window()
         assert overlay.level()>=NSStatusWindowLevel and overlay.ignoresMouseEvents()
+    scene.config['limit_balls']=False
     scene.config['quirky']=True
     scene.reset()
     assert not scene.penguin.isNull()
@@ -3261,13 +3277,13 @@ def test(scene,fixture):
     class BadStore:
         def value(self,key,default,type=None):
             return {'mode':99,'amount':-1,'lights':'bad','behind':None,'penguins':'nope','match':'nope','mascot':None}.get(key,default)
-    assert load_config(BadStore())=={'mode':0,'amount':1,'lights':False,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True,'quirky':False}
+    assert load_config(BadStore())=={'mode':0,'amount':1,'lights':False,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True,'quirky':False,'limit_balls':True}
     ini_path=Path(tempfile.gettempdir())/f'flurry-test-{os.getpid()}.ini'
     store=QSettings(str(ini_path),QSettings.IniFormat)
     store.clear()
     store.setValue('mode',99);store.setValue('amount',-1);store.setValue('lights',True);store.setValue('behind',False)
     store.sync()
-    assert load_config(store)=={'mode':0,'amount':1,'lights':True,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True,'quirky':False}
+    assert load_config(store)=={'mode':0,'amount':1,'lights':True,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True,'quirky':False,'limit_balls':True}
     store.clear();store.sync();del store
     try:
         ini_path.unlink()
@@ -3302,7 +3318,7 @@ def test(scene,fixture):
     scene.edges={0:scene.edges[0]}
     scene.blade=[500,320];scene.parked=True;scene.route=0
     mask=scene.build_mask()
-    shifted=scene._truck_region.translated(int(scene.blade[0])-108,int(scene.blade[1])-58)
+    shifted=QRegion(scene.truck_box().toAlignedRect())
     assert not shifted.isEmpty() and shifted.subtracted(mask).isEmpty()
     scene.blade=None;scene.balls=[];scene._mask_sig=None
     scene.update_input_mask()
@@ -3784,11 +3800,20 @@ def test(scene,fixture):
         before=track.snow[:]
         i=track.index(scene.blade[0])
         assert all(before[i+direction*j]>8 for j in range(1,6))
-        assert abs(sum(before)-1088)<.001 and max(before)<=47
+        assert abs(sum(before)-1088)<.001 and max(before)<=MAX_PILE
         scene.drive(False)
         assert before==track.snow
         scene.push()
-        assert max(track.snow)<=47
+        assert max(track.snow)<=MAX_PILE
+    scene.reset()
+    scene.balls=[]
+    floor=scene.edges[0]
+    floor.snow=[14.]*len(floor.snow)
+    scene.send(0,120)
+    for _ in range(40):
+        scene.push()
+    assert 14<max(floor.snow)<=MAX_PILE and min(floor.snow[24:64])==0
+    assert abs(sum(floor.snow)-14*len(floor.snow))<.001,(sum(floor.snow),len(floor.snow),scene.blade,floor.snow[20:35])
     scene.reset()
     scene.config.update(mode=0,lights=False,behind=False)
     front=Ridge(50,100,250,200)
@@ -3863,10 +3888,58 @@ def main():
         fixture.resize(360,200)
         fixture.show()
         def verify():
+            timer.stop()
             try:
                 test(scenes[0],fixture)
                 s=scenes[0]
                 s.drag=None
+                config['limit_balls']=True
+                s.edges={1:Ridge(60,240,600,120),0:s.edges[0]}
+                ridge=s.edges[1]
+                ridge.snow=[7.]*len(ridge.snow)
+                s.brush_snow(QPoint(92,237),QPoint(93,237))
+                assert 0<ridge.snow[6]<7
+                s.flakes=[]
+                ridge.snow=[7.]*len(ridge.snow)
+                s.update_input_mask()
+                from PySide6.QtGui import QMouseEvent
+                from PySide6.QtCore import QEvent
+                def mouse(kind,x,y):
+                    pt=QPointF(x,y)
+                    release=kind==QEvent.MouseButtonRelease
+                    btn=Qt.NoButton if kind==QEvent.MouseMove else Qt.LeftButton
+                    e=QMouseEvent(kind,pt,pt,btn,Qt.NoButton if release else Qt.LeftButton,Qt.NoModifier)
+                    QApplication.sendEvent(s.input,e)
+                if sys.platform=="darwin":
+                    status.button().performClick_(None)
+                    app.processEvents()
+                    assert menu.isVisible()
+                for _ in range(2):
+                    mouse(QEvent.MouseButtonPress,90,236)
+                    mouse(QEvent.MouseButtonRelease,90,236)
+                    app.processEvents()
+                    assert not menu.isVisible()
+                mouse(QEvent.MouseButtonPress,90,236)
+                mouse(QEvent.MouseMove,480,236)
+                for _ in range(30):
+                    s.physics()
+                assert s.drag.radii==[15] and not menu.isVisible(), (s.drag.radii,s.drag.x,s.drag_goal,menu.isVisible(),sum(ridge.snow))
+                assert abs(sum(ridge.snow)-660)<.01
+                mouse(QEvent.MouseButtonRelease,480,236)
+                switches['limit_balls'].click()
+                assert not config['limit_balls']
+                switches['limit_balls'].click()
+                assert config['limit_balls']
+                s.balls=[]
+                s.send(0,350)
+                s.facing=-1
+                s.update_input_mask()
+                assert s.input.mask().contains(QPoint(410,s.floor_y()-30))
+                mouse(QEvent.MouseButtonPress,410,s.floor_y()-30)
+                mouse(QEvent.MouseMove,270,238)
+                mouse(QEvent.MouseButtonRelease,270,238)
+                assert s.route==1 and s.blade==[270,240] and not menu.isVisible()
+                s.reset()
                 s.balls=[Ball(200,350,[15,10,6])]
                 style_btn.click()
                 assert not config['quirky'] and s.balls[0].classic
@@ -3919,7 +3992,8 @@ def main():
         # A regular tool window avoids QMenu's native popup during a status click.
         class MacPanel(QWidget):
             def __init__(self):
-                super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+                # Tool panels can reappear when a click on the overlay activates Flurry.
+                super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
                 self.setFixedSize(336,700)
 
             def popup(self,pos):
@@ -3939,6 +4013,10 @@ def main():
                 options.hide()
                 super().hideEvent(event)
         menu=MacPanel()
+        for scene in scenes:
+            scene.input.dismiss_panel=menu.hide
+        app.applicationStateChanged.connect(
+            lambda state: menu.hide() if state!=Qt.ApplicationActive else None)
     else:
         menu=QMenu()
     menu.setStyleSheet("""
@@ -4009,6 +4087,13 @@ def main():
         config[k]=value
         if not TEST:
             settings.setValue(k,value)
+        if k=='limit_balls' and value:
+            for scene in scenes:
+                for ball in scene.balls:
+                    if len(ball.radii)==1 and ball.radii[0]>15:
+                        ball.radii[0]=15
+                        ball._style_key=None
+                scene.update()
         if k=='mode':
             weather_now['temperature']=None
             for s in scenes:
@@ -4074,16 +4159,16 @@ def main():
             p.setPen(Qt.NoPen)
             p.setRenderHint(QPainter.Antialiasing)
             p.setBrush(QColor('#60d4ed' if self.isChecked() else '#40536b'))
-            p.drawRoundedRect(QRectF(266,9,36,20),10,10)
+            p.drawRoundedRect(QRectF(266,self.height()/2-10,36,20),10,10)
             p.setBrush(QColor('#102039' if self.isChecked() else '#e4ecf7'))
-            p.drawEllipse(QPointF(292 if self.isChecked() else 276,19),7,7)
+            p.drawEllipse(QPointF(292 if self.isChecked() else 276,self.height()/2),7,7)
             p.end()
     switches={}
-    for i,(k,title) in enumerate([('penguins','Penguins'),('lights','Window lights'),('behind','Flakes behind windows')]):
+    for i,(k,title) in enumerate([('penguins','Penguins'),('lights','Window lights'),('behind','Flakes behind windows'),('limit_balls','Limit snowballs to 30')]):
         control=Switch(title,panel)
         control.setObjectName('switch')
         control.setCursor(Qt.PointingHandCursor)
-        control.setGeometry(16,246+38*i,304,38)
+        control.setGeometry(16,245+30*i,304,30)
         control.setCheckable(True)
         control.setChecked(config[k])
         control.toggled.connect(lambda on,key=k:change(key,on))
@@ -4438,6 +4523,7 @@ def main():
             scenes.clear()
             for screen in app.screens():
                 s=Scene(screen,config)
+                s.input.dismiss_panel=menu.hide
                 s.on_lightning=lightning_from
                 scenes.append(s)
                 if not pause.isChecked():

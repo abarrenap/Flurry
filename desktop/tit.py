@@ -1345,6 +1345,12 @@ class TitWindow(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self.actor.state == 'perch':
+            # The transparent margins and speech bubble are not menu buttons.
+            pt = event.position().toPoint()
+            image = render_actor(self.actor).toImage()
+            if not image.rect().contains(pt) or image.pixelColor(pt).alpha() < 64:
+                event.ignore()
+                return
             g = event.globalPosition()
             if self.actor.grab(g.x(), g.y()):
                 self._grabbed = True
