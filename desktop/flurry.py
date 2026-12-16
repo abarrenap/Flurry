@@ -1,4 +1,4 @@
-"""Flurry desktop overlay for Windows and X11. Coordinates are local to a screen."""
+"""Flurry desktop overlay for macOS, Windows and X11. Coordinates are local to a screen."""
 import math
 import random
 import sys
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QSystemTrayIcon, QMenu, QM
 from windows import frames, monitors
 from weather import (WeatherService, outlook_from_open_meteo, parse_place, parse_places,
                      place_text, forecast_url, geocode_url, REFRESH_MS, RETRY_MS)
-from pip import pip_avatar, MODE_LINES
+from pip_avatar import pip_avatar, MODE_LINES
 from tit import TitActor, TitWindow
 
 ROOT = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
@@ -54,7 +54,7 @@ TEST = '--test' in sys.argv
 FLAGS = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
          Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
 DEFAULTS = {'mode': 0, 'amount': 1, 'lights': False, 'behind': False, 'penguins': True,
-            'match': False, 'mascot': True, 'calm': False, 'bird': True}
+            'match': False, 'mascot': True, 'calm': False, 'bird': True, 'quirky': False}
 DIALOG_QSS = """
 QDialog { background-color: #101d35; }
 QLabel { color: #dce8f8; font-family: "Segoe UI"; font-size: 12.5px; }
@@ -90,6 +90,8 @@ def to_local(x, y, w, h, origin_x, origin_y, scale):
 
 def native_origin(screen):
     """Native top-left of a screen in physical pixels."""
+    if sys.platform == 'darwin':
+        return screen.geometry().x(),screen.geometry().y()
     scale = screen.devicePixelRatio()
     g = screen.geometry()
     found = monitors()
@@ -135,8 +137,8 @@ def ball_shapes(b):
     if len(centers) >= 2:
         tx, ty, tr = centers[-1]
         style = ball_style(b)
-        if style.get('hat', 'none') != 'none':
-            s = max(0.42, min(1.85, tr / 10.0)) * style.get('hat_scale', 1.0)
+        if (b.classic and len(centers)>=3) or (not b.classic and style.get('hat', 'none') != 'none'):
+            s = max(0.42, min(1.85, tr / 10.0)) * (1 if b.classic else style.get('hat_scale', 1.0))
             shapes.append((int(tx - 17 * s), int(ty - 25 * s), int(34 * s), int(21 * s), False))
     return tuple(shapes)
 
@@ -287,6 +289,7 @@ class Ball:
     merge_x0: float = 0.0
     merge_y0: float = 0.0
     squash: float = 0.0
+    classic: bool = False
 
     def __post_init__(self):
         if not self.seed:
@@ -409,6 +412,8 @@ def ball_style(b):
 
 def ball_centers(b):
     """Visual part centers (cx, cy, r), including the fixed lopsided offsets."""
+    if b.classic:
+        return [(b.x,cy,r) for cy,r in b.parts()]
     offsets = ball_style(b)['offsets']
     result = []
     for i, (cy, r) in enumerate(b.parts()):
@@ -888,7 +893,7 @@ def _draw_snowman_body(p, b):
     if hat != 'none':
         p.save()
         p.rotate(style.get('hat_tilt', 0.0))
-        p.scale(s * style.get('hat_scale', 1.0), s * style.get('hat_scale', 1.0))
+        p.scale(s * (1 if b.classic else style.get('hat_scale', 1.0)), s * (1 if b.classic else style.get('hat_scale', 1.0)))
         draw_hat(p, hat, style.get('hat_color', '#c1121f'))
         p.restore()
     if style.get('earmuffs'):
@@ -900,7 +905,40 @@ def _draw_snowman_body(p, b):
     p.restore()
 
 
+def draw_classic(p,b):
+    def dot(x,y,r,c):
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        p.drawEllipse(QPointF(x,y),r,r)
+    for cy,r in b.parts():
+        grad=QRadialGradient(QPointF(b.x-r*.3,cy-r*.4),r*1.5)
+        grad.setColorAt(0,Qt.white)
+        grad.setColorAt(.55,QColor('#f6fcff'))
+        grad.setColorAt(1,QColor('#82bfe6'))
+        dot(b.x,cy,r,grad)
+    if len(b.radii)>=3:
+        p.save()
+        p.translate(b.x,cy)
+        p.scale(r/10,r/10)
+        for x in (-4,4):
+            dot(x,-2,1.4,QColor('#102039'))
+        p.setBrush(QColor('orange'))
+        p.drawPolygon(QPolygonF([QPointF(0,-1),QPointF(8,2),QPointF(0,3)]))
+        for i in range(-2,3):
+            dot(i*1.5,6-i*i*.4,.65,QColor('black'))
+        p.setBrush(QColor('#ef233c'))
+        p.drawRoundedRect(QRectF(-11,7,22,5),2,2)
+        p.drawRoundedRect(QRectF(5,9,5,12),2,2)
+        p.drawPolygon(QPolygonF([QPointF(-10,-7),QPointF(4,-21),QPointF(15,-13),QPointF(10,-7)]))
+        dot(15,-13,3,Qt.white)
+        p.setBrush(Qt.white)
+        p.drawRoundedRect(QRectF(-11,-10,22,4),2,2)
+        p.restore()
+
 def draw_snowman(p, b):
+    if b.classic:
+        draw_classic(p,b)
+        return
     squash = getattr(b, 'squash', 0.0)
     if squash > 0.01:
         p.save()
@@ -1021,6 +1059,7 @@ class Input(QWidget):
         self.scene = scene
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
         self.setGeometry(scene.geometry())
         self.setCursor(Qt.OpenHandCursor)
 
@@ -1033,6 +1072,8 @@ class Input(QWidget):
         if self.scene.manual:
             if e.key()==Qt.Key_Escape:
                 self.scene.drive(False)
+            elif e.key()==Qt.Key_Up and not e.isAutoRepeat():
+                self.scene.jump_truck()
             elif e.key() in (Qt.Key_Left,Qt.Key_Right):
                 self.scene.keys.add(e.key())
                 if not e.isAutoRepeat():
@@ -1071,6 +1112,7 @@ class Scene(QWidget):
         super().__init__(None, FLAGS | Qt.WindowTransparentForInput)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
         self.setGeometry(screen.geometry())
         self.screen = screen
         self.config = config
@@ -1082,6 +1124,7 @@ class Scene(QWidget):
         self.birds=[]
         self.next_bird=0
         self.keys=set()
+        self.jumping=False
         self.manual=False
         self.tick = 0
         self.balls = []
@@ -1170,7 +1213,7 @@ class Scene(QWidget):
 
     def sync(self, rows):
         edges = {}
-        scale = self.screen.devicePixelRatio()
+        scale = 1 if sys.platform=='darwin' else self.screen.devicePixelRatio()
         ox, oy = native_origin(self.screen)
         for key,x,y,w,h in rows:
             x,y,w,h = to_local(x,y,w,h,ox,oy,scale)
@@ -1369,6 +1412,7 @@ class Scene(QWidget):
         return QRectF(x-(108 if self.facing>0 else 8),y-58,116,58)
 
     def drive(self,enabled):
+        self.jumping=False
         self.manual=enabled
         self.keys.clear()
         if enabled:
@@ -1396,14 +1440,23 @@ class Scene(QWidget):
                     self.route=-1
                 self.fall=0
 
+    def jump_truck(self):
+        if self.manual and self.blade and self.drag!='truck' and self.route in self.edges:
+            self.route=-1
+            self.jumping=True
+            self.fall=-16
+
     def steer(self):
         dx=int(Qt.Key_Right in self.keys)-int(Qt.Key_Left in self.keys)
         if self.drag=="truck":
+            self.jumping=False
             return
-        if self.route not in self.edges:
+        if self.route not in self.edges and not self.jumping:
             self.fall_truck()
             return
         if not dx:
+            if self.jumping:
+                self.fall_truck()
             return
         if dx and dx!=self.facing:
             self.blade[0]+=100*dx
@@ -1411,6 +1464,9 @@ class Scene(QWidget):
         self.blade[0]+=dx*5
         left=108 if self.facing>0 else 8
         self.blade[0]=max(left,min(self.width()-116+left,self.blade[0]))
+        if self.jumping:
+            self.fall_truck()
+            return
         x,y=self.blade
         d=self.edges[self.route]
         self.offset=x-d.x
@@ -1516,12 +1572,16 @@ class Scene(QWidget):
     def fall_truck(self):
         x,y=self.blade
         self.fall=min(32,self.fall+1.6)
+        if self.fall<0:
+            self.blade[1]=max(min(y,58),y+self.fall)
+            return
         line,key=min(((d.y,k) for k,d in self.edges.items()
                       if k and y<d.y<self.floor_y() and d.x<=x<d.x+d.width),
                      default=(self.floor_y(),0))
         if y+self.fall<line:
             self.blade[1]+=self.fall
             return
+        self.jumping=False
         self.blade[1]=line
         self.route=key
         self.offset=x-self.edges[key].x
@@ -1707,6 +1767,7 @@ class Scene(QWidget):
                 return
             if self.manual:
                 self.route=self.target(p)
+                self.jumping=False
                 self.fall=0
                 d=self.edges[self.route]
                 left=108 if self.facing>0 else 8
@@ -1781,6 +1842,11 @@ class Scene(QWidget):
                 b.merge_target=None
 
     def _can_stack(self,falling,base):
+        if not self.config.get('quirky'):
+            if base.radii[-1]<=falling.radii[0] or len(base.radii)+len(falling.radii)>3:
+                return False
+            if any(part.merge_target is base for part in self.balls):
+                return False
         if falling is base or falling is self.drag or len(base.radii)>=4:
             return False
         reserved=len(falling.radii)+sum(len(c.radii) for c in self.balls if c is not falling and c.merge_target is base)
@@ -1995,6 +2061,8 @@ class Scene(QWidget):
             self.pops.append([cx,cy,0.0,max(14.0,r*2.0)])
 
     def physics(self):
+        for ball in self.balls:
+            ball.classic=not self.config.get('quirky')
         self._follow_drag()
         self.update_settling()
         for pop in self.pops:
@@ -3058,7 +3126,14 @@ class PipWorld:
 
 def test(scene,fixture):
     assert not scene.truck.isNull()
-    assert any(row[0]==int(fixture.winId()) for row in frames(True)), 'native window missing'
+    if sys.platform=='darwin':
+        import objc
+        view=objc.objc_object(c_void_p=int(fixture.winId()))
+        number=view.window().windowNumber()
+    else:
+        number=int(fixture.winId())
+    assert any(row[0]==number for row in frames(True)), 'native window missing'
+    scene.config['quirky']=True
     scene.reset()
     assert not scene.penguin.isNull()
     scene.edges[1]=Ridge(100,160,300,120)
@@ -3138,7 +3213,7 @@ def test(scene,fixture):
     scene.move_object(QPointF(322,375))
     scene.release(QPointF(322,375))
     assert scene.manual and scene.blade==[322,360]
-    for key in (Qt.Key_Up,Qt.Key_Down):
+    for key in (Qt.Key_Down,):
         scene.input.keyPressEvent(QKeyEvent(QEvent.KeyPress,key,Qt.NoModifier))
         assert not scene.keys and scene.blade==[322,360]
     scene.input.keyPressEvent(QKeyEvent(QEvent.KeyPress,Qt.Key_Left,Qt.NoModifier))
@@ -3153,13 +3228,13 @@ def test(scene,fixture):
     class BadStore:
         def value(self,key,default,type=None):
             return {'mode':99,'amount':-1,'lights':'bad','behind':None,'penguins':'nope','match':'nope','mascot':None}.get(key,default)
-    assert load_config(BadStore())=={'mode':0,'amount':1,'lights':False,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True}
+    assert load_config(BadStore())=={'mode':0,'amount':1,'lights':False,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True,'quirky':False}
     ini_path=Path(tempfile.gettempdir())/f'flurry-test-{os.getpid()}.ini'
     store=QSettings(str(ini_path),QSettings.IniFormat)
     store.clear()
     store.setValue('mode',99);store.setValue('amount',-1);store.setValue('lights',True);store.setValue('behind',False)
     store.sync()
-    assert load_config(store)=={'mode':0,'amount':1,'lights':True,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True}
+    assert load_config(store)=={'mode':0,'amount':1,'lights':True,'behind':False,'penguins':True,'match':False,'mascot':True,'calm':False,'bird':True,'quirky':False}
     store.clear();store.sync();del store
     try:
         ini_path.unlink()
@@ -3172,7 +3247,7 @@ def test(scene,fixture):
     got=acquire_lock(lock_path);assert got is not None;got.unlock()
     scene.reset();scene.config['mode']=0
     if scene.width()>500 and scene.height()>400:
-        scale=scene.screen.devicePixelRatio()
+        scale=1 if sys.platform=='darwin' else scene.screen.devicePixelRatio()
         ox,oy=native_origin(scene.screen)
         scene.sync([(987654,int(ox+100*scale),int(oy+150*scale),int(300*scale),int(120*scale))])
         d=scene.edges.get(987654)
@@ -3614,6 +3689,23 @@ def test(scene,fixture):
     scene.balls=[]; scene.prints=[]
     assert DEFAULTS['bird'] is True
     scene.reset()
+    scene.edges[7]=Ridge(270,scene.floor_y()-50,160,90)
+    scene.send(0,200)
+    scene.drive(True)
+    scene.keys={Qt.Key_Right}
+    scene.balls=[Ball(245,scene.floor_y(),[15])]
+    def up(repeat=False):
+        scene.input.keyPressEvent(QKeyEvent(QEvent.KeyPress,Qt.Key_Up,Qt.NoModifier,"",repeat))
+    up()
+    for _ in range(24):
+        scene.push()
+        up(True)
+        if scene.route==-1:
+            up()
+    assert scene.route==7 and len(scene.balls)==1 and scene.manual
+    scene.drive(False)
+    scene.reset()
+    scene.edges.pop(7,None)
     scene.edges[8]=Ridge(210,145,230,90)
     scene.edges[9]=Ridge(150,270,390,90)
     for direction,key in [(1,Qt.Key_Right),(-1,Qt.Key_Left)]:
@@ -3666,6 +3758,8 @@ def test(scene,fixture):
 
 
 def main():
+    if sys.platform=='darwin':
+        QApplication.setAttribute(Qt.AA_DontUseNativeMenuBar)
     app=QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     lock=None
@@ -3718,6 +3812,19 @@ def main():
         def verify():
             try:
                 test(scenes[0],fixture)
+                s=scenes[0]
+                s.drag=None
+                s.balls=[Ball(200,350,[15,10,6])]
+                style_btn.click()
+                assert not config['quirky'] and s.balls[0].classic
+                assert not s._can_stack(Ball(200,s.balls[0].top(),[4]),s.balls[0])
+                assert not s._can_stack(Ball(200,300,[15]),Ball(200,318,[10]))
+                assert s._can_stack(Ball(200,300,[8]),Ball(200,318,[10]))
+                assert not s.grab().isNull()
+                style_btn.click()
+                assert config['quirky'] and not s.balls[0].classic
+                assert s._can_stack(Ball(200,s.balls[0].top(),[4]),s.balls[0])
+                style_btn.click()
                 menu.popup(QPoint(10,10))
                 pause.click()
                 assert pause.isChecked()
@@ -3918,7 +4025,20 @@ def main():
     button('Clear drifts',16,427,112,29,'secondary').clicked.connect(lambda:[s.reset() for s in scenes])
     button('Clear balls && snowmen',135,427,185,29,'secondary').clicked.connect(lambda:[s.balls.clear() for s in scenes])
     button('Quit Flurry',225,461,95,28,'subtle').clicked.connect(app.quit)
-    label('←  →   Double-click to drive',17,462,204,25,'font-size:11px;color:#99b6d6')
+    style_btn=button('',16,460,201,30,'secondary')
+    style_btn.setToolTip('Classic: three decreasing balls. Quirky: two to four balls with random outfits.')
+    def snowman_style(quirky):
+        change('quirky',quirky)
+        style_btn.setText('Snowmen   ·   '+('Quirky' if quirky else 'Classic')+'   ↔')
+        for s in scenes:
+            for ball in s.balls:
+                ball.classic=not quirky
+                if not quirky:
+                    ball.merge_target=None
+            s._mask_sig=None
+            s.update()
+    style_btn.setText('Snowmen   ·   '+('Quirky' if config['quirky'] else 'Classic')+'   ↔')
+    style_btn.clicked.connect(lambda:snowman_style(not config['quirky']))
     divider(492)
     label('PIP & LIVE WEATHER',18,501,300,16,'font-size:10px;font-weight:700;letter-spacing:1px;color:#99b6d6')
     live_btn=button('Match real weather',16,521,148,32,'secondary')
@@ -4171,7 +4291,8 @@ def main():
     options.raise_()
     menu.aboutToHide.connect(options.hide)
     persistent=not TEST and not tray.isSystemTrayAvailable()
-    tray.setContextMenu(menu)
+    if sys.platform!='darwin':
+        tray.setContextMenu(menu)
     tray.setToolTip('Flurry')
     tray.show()
     if persistent:
@@ -4181,7 +4302,7 @@ def main():
         menu.aboutToHide.connect(app.quit)
     else:
         def popup(reason):
-            if reason==QSystemTrayIcon.Trigger and not menu.isVisible():
+            if (reason==QSystemTrayIcon.Trigger or (sys.platform=="darwin" and reason==QSystemTrayIcon.Context)) and not menu.isVisible():
                 menu.popup(QCursor.pos())
         tray.activated.connect(popup)
     if not TEST and actor is not None and tit is not None:

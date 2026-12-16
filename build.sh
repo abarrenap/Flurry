@@ -1,15 +1,22 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-APP=build/Flurry.app
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp Info.plist "$APP/Contents/"
-mkdir -p "$APP/Contents/Resources/Skies"
-cp Resources/Skies/*.png "$APP/Contents/Resources/Skies/"
-cp Resources/Glide.png Resources/Penguin.png Resources/Flurry.icns Resources/Plow.png "$APP/Contents/Resources/"
-mkdir -p "$APP/Contents/Resources/Artwork"
-cp Artwork/Icon.png "$APP/Contents/Resources/Artwork/"
-xcrun swiftc -O -module-cache-path "$PWD/build/cache" Sources/Flurry.swift -o "$APP/Contents/MacOS/Flurry"
+# Keep the release bundle separate from the Swift reference build.
+export PYINSTALLER_CONFIG_DIR="$PWD/build/pyi-cache"
+mkdir -p build
+python3 -m PyInstaller --clean --noconfirm --windowed --onedir --name Flurry \
+  --distpath build/mac --workpath build/objects --target-arch arm64 \
+  --osx-bundle-identifier local.desktop.Flurry --icon Resources/Flurry.icns \
+  --add-data 'Resources/Skies:Skies' --add-data 'Resources/Glide.png:.' \
+  --add-data 'Resources/Penguin.png:.' --add-data 'Resources/Plow.png:.' \
+  --add-data 'Artwork/Icon.png:.' --add-data 'Artwork/Pip.png:Artwork' \
+  --add-data 'Artwork/Icon.png:Artwork' desktop/flurry.py
+APP=build/mac/Flurry.app
+plist="$APP/Contents/Info.plist"
+plutil -insert LSUIElement -bool true "$plist"
+for key in CFBundleVersion CFBundleShortVersionString; do
+  plutil -replace "$key" -string "$(plutil -extract "$key" raw Info.plist)" "$plist"
+done
 codesign --force --sign - "$APP"
-codesign --verify --strict "$APP"
-ditto -c -k --keepParent "$APP" build/Flurry.zip
+codesign --verify --deep --strict "$APP"
+ditto -c -k --keepParent "$APP" build/Flurry-macOS-arm64.zip

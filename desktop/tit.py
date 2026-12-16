@@ -1237,6 +1237,7 @@ class TitWindow(QWidget):
         actor.window = self
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
         self.setFixedSize(TIT_W, TIT_H)
         self.setCursor(Qt.PointingHandCursor)
         self._grabbed = False

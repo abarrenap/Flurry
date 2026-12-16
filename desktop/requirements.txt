@@ -1,2 +1,4 @@
 PySide6-Essentials==6.8.3
 python-xlib==0.33; sys_platform == "linux"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"

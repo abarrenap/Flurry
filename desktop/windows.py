@@ -54,6 +54,24 @@ if sys.platform == 'win32':
             return True
         user.EnumWindows(visit, 0)
         return rows
+elif sys.platform == 'darwin':
+    import Quartz as cg
+
+    def monitors():
+        return []
+
+    def frames(include_self=False):
+        # WindowServer and Qt both give top-left positions in points on macOS.
+        flags = cg.kCGWindowListOptionOnScreenOnly | cg.kCGWindowListExcludeDesktopElements
+        rows = []
+        for info in cg.CGWindowListCopyWindowInfo(flags, cg.kCGNullWindowID) or []:
+            if info.get('kCGWindowLayer') != 0:
+                continue
+            if not include_self and info.get('kCGWindowOwnerPID') == os.getpid():
+                continue
+            box = info['kCGWindowBounds']
+            rows.append((int(info['kCGWindowNumber']), *(float(box[k]) for k in ('X','Y','Width','Height'))))
+        return rows
 elif sys.platform.startswith('linux'):
     from Xlib import display, X, error
     connection = None
