@@ -776,7 +776,7 @@ class TitActor:
                 ty = self.world.perch_top(info['key'], tx, ref)
                 if ty is None:
                     ty = info['y']
-                choices.append((tx, ty, info['key'], 0.56))
+                choices.append((tx, ty, info['key'], 0.56 * float(info.get('weight', 1.0))))
         rect = self.world.screen_rect(self.bx, self.by)
         if self.surf is not None and rect is not None:
             tx = random.uniform(rect.left() + 56.0, rect.right() - 56.0)

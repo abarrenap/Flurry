@@ -2714,26 +2714,47 @@ class PipWorld:
             gy = float(r.bottom() - 28)
         return float(gx), float(gy)
 
+    def _perch_line(self, s, key):
+        """Return (ridge, global top y, is_bottom) for a perch key, or None."""
+        if isinstance(key, tuple):
+            if len(key) != 2 or key[0] != 'b':
+                return None
+            d = s.edges.get(key[1])
+            if d is None:
+                return None
+            return d, float(s.y() + d.y + d.height), True
+        d = s.edges.get(0 if key is None else key)
+        if d is None:
+            return None
+        return d, float(s.y() + d.y), False
+
     def perches(self, ref):
         s = self.ref_scene(ref)
         if s is None:
             return []
         sx, sy = s.x(), s.y()
+        rect = s.geometry()
         out = []
         for key, d in s.edges.items():
             if key == 0:
                 continue
-            out.append({'key': key, 'x': sx + d.x, 'y': sy + d.y, 'w': d.width, 'h': d.height})
+            out.append({'key': key, 'x': sx + d.x, 'y': sy + d.y, 'w': d.width, 'h': d.height,
+                        'weight': 1.0})
+            bottom = sy + d.y + d.height
+            if bottom < rect.bottom() - 20.0 and bottom > rect.top() + 30.0:
+                out.append({'key': ('b', key), 'x': sx + d.x, 'y': bottom, 'w': d.width,
+                            'h': d.height, 'weight': 0.55})
         return out
 
     def perch_info(self, key, ref):
         s = self.ref_scene(ref)
         if s is None or key is None:
             return None
-        d = s.edges.get(key)
-        if d is None:
+        hit = self._perch_line(s, key)
+        if hit is None:
             return None
-        return {'x': s.x() + d.x, 'y': s.y() + d.y, 'w': d.width, 'h': d.height}
+        d, line, is_bottom = hit
+        return {'x': s.x() + d.x, 'y': line, 'w': d.width, 'h': d.height}
 
     def _top(self, key, gx, ref):
         s = self.ref_scene(ref)
@@ -2754,6 +2775,10 @@ class PipWorld:
     def perch_top(self, key, gx, ref):
         if key is None:
             return None
+        if isinstance(key, tuple):
+            s = self.ref_scene(ref)
+            hit = self._perch_line(s, key) if s is not None else None
+            return None if hit is None else hit[1]
         return self._top(key, gx, ref)
 
     def ground_top(self, gx, ref):
@@ -2773,6 +2798,11 @@ class PipWorld:
             if top >= prev_center_y + r - 1.5 and top <= new_center_y + r + 0.5:
                 if best is None or top < best[0]:
                     best = (top, None if key == 0 else key)
+            if key != 0:
+                bottom = float(s.y() + d.y + d.height)
+                if bottom < s.y() + s.height() - 20.0 and bottom >= prev_center_y + r - 1.5 and bottom <= new_center_y + r + 0.5:
+                    if best is None or bottom < best[0]:
+                        best = (bottom, ('b', key))
         return best
 
     def add_print(self, gx, gy):
@@ -2781,11 +2811,12 @@ class PipWorld:
         if s is None:
             return
         lx = gx - s.x()
+        gy_local = gy - s.y()
         for key, d in s.edges.items():
             if d.x <= lx < d.x + d.width:
                 i = max(0, min(len(d.snow) - 1, d.index(lx)))
-                if d.snow[i] > 0.35:
-                    s.add_print(lx, gy - s.y())
+                if d.snow[i] > 0.35 and abs(gy_local - (d.y - d.snow[i])) < 4.0:
+                    s.add_print(lx, gy_local)
                 return
 
     def ball_hit_at(self, gx, gy, radius):
@@ -3309,6 +3340,19 @@ def test(scene,fixture):
     info=pw.perch_info(1, ref)
     assert info and info['x']==ox+100 and info['y']==oy+520 and pw.perch_info(None, ref) is None
     assert abs(pw.perch_top(1, ox+150.0, ref)-(oy+520.0))<0.01
+    scene.edges[2]=Ridge(120,180,300,100)
+    bottom_info=pw.perch_info(('b',2), ref)
+    assert bottom_info and bottom_info['x']==ox+120 and abs(bottom_info['y']-(oy+280.0))<0.01
+    assert abs(pw.perch_top(('b',2), ox+150.0, ref)-(oy+280.0))<0.01
+    assert any(p['key']==('b',2) for p in pw.perches(ref))
+    ty_bottom=pw.perch_top(('b',2), ox+240.0, ref)
+    ta=TitActor(pw); ta.set_env(0, calm=True); ta.hit_cd=99.0; ta.fly_cd=99.0
+    assert ta.start_flight(ox+240.0, ty_bottom, ('b',2))
+    for _ in range(160):
+        ta.update(0.033)
+        if ta.state=='perch': break
+    assert ta.state=='perch' and ta.surf==('b',2) and abs(ta.by-ty_bottom)<0.5
+    scene.edges.pop(2, None)
     gx, gy = pw.ground_spawn()
     assert abs(gx-(ox+scene.width()*0.72))<1 and abs(gy-(oy+pw.ground_top(gx, ref)))<1
     scene.prints=[]
