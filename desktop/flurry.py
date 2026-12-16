@@ -1089,8 +1089,16 @@ class Input(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
-        self.setGeometry(scene.geometry())
+        self.setGeometry(scene.screen.geometry())
         self.setCursor(Qt.OpenHandCursor)
+
+    def origin_offset(self):
+        # The macOS window manager can move/resize the input tool independently
+        # of the transparent scene when the menu bar or Dock changes.
+        return self.mapToGlobal(QPoint())-self.scene.mapToGlobal(QPoint())
+
+    def scene_point(self,local):
+        return local+QPointF(self.origin_offset())
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -1120,26 +1128,26 @@ class Input(QWidget):
         if e.button()==Qt.LeftButton:
             if self.dismiss_panel:
                 self.dismiss_panel()
-            self.scene.press(e.position())
+            self.scene.press(self.scene_point(e.position()))
             if self.scene.drag=='truck':
                 self.grabMouse()
 
     def mouseDoubleClickEvent(self, e):
-        if self.scene.blade and self.scene.truck_box().contains(e.position()):
+        if self.scene.blade and self.scene.truck_box().contains(self.scene_point(e.position())):
             self.scene.drive(not self.scene.manual)
             return
-        b = self.scene.ball_at(e.position())
+        b = self.scene.ball_at(self.scene_point(e.position()))
         if b:
             self.scene.pop_ball(b)
 
     def mouseMoveEvent(self, e):
         if self.scene.drag:
-            self.scene.move_object(e.position())
+            self.scene.move_object(self.scene_point(e.position()))
 
     def mouseReleaseEvent(self, e):
         if QWidget.mouseGrabber() is self:
             self.releaseMouse()
-        self.scene.release(e.position())
+        self.scene.release(self.scene_point(e.position()))
 
 
 class Scene(QWidget):
@@ -1152,6 +1160,7 @@ class Scene(QWidget):
         self.screen = screen
         self.config = config
         self.notifications=QRegion()
+        self.banner_active=False
         self.input = Input(self)
         self.truck = QPixmap(str(ROOT/'Plow.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Plow.png'))
         self.penguin=QPixmap(str(ROOT/'Penguin.png' if getattr(sys,'frozen',False) else ROOT/'Resources/Penguin.png'))
@@ -1181,7 +1190,7 @@ class Scene(QWidget):
             from AppKit import NSStatusWindowLevel
             # Only the click-through artwork extends over the menu bar.
             window=objc.objc_object(c_void_p=int(self.winId())).window()
-            window.setLevel_(NSStatusWindowLevel)
+            window.setLevel_(NSStatusWindowLevel-3 if self.banner_active else NSStatusWindowLevel)
             window.setIgnoresMouseEvents_(True)
 
     def floor_y(self):
@@ -1244,9 +1253,25 @@ class Scene(QWidget):
     def sync_notifications(self,boxes):
         area=QRegion()
         origin=self.screen.geometry().topLeft()
+        banner=False
         for x,y,w,h in boxes:
             rect=QRectF(x-origin.x(),y-origin.y(),w,h).toAlignedRect()
+            visible=rect.intersected(self.rect())
+            if visible.isEmpty():
+                continue
+            # Notification Center hosts banners in a transparent display-sized
+            # window at level 23. Let the compositor handle its transparent parts.
+            if visible.width()>=self.width()*.8 and visible.height()>=self.height()*.8:
+                banner=True
+                continue
             area|=rect.adjusted(-4,-4,4,4).intersected(self.rect())
+        if banner!=self.banner_active:
+            self.banner_active=banner
+            if sys.platform=="darwin":
+                import objc
+                from AppKit import NSStatusWindowLevel
+                window=objc.objc_object(c_void_p=int(self.winId())).window()
+                window.setLevel_(NSStatusWindowLevel-3 if banner else NSStatusWindowLevel)
         if area!=self.notifications:
             self.notifications=area
             self._mask_sig=None
@@ -2637,7 +2662,8 @@ class Scene(QWidget):
     def update_input_mask(self):
         if self.drag:
             return
-        sig=self.mask_signature()
+        offset=self.input.origin_offset()
+        sig=(self.mask_signature(),offset,self.input.size(),self.config.get("behind"))
         if sig==self._mask_sig:
             return
         self._mask_sig=sig
@@ -2645,9 +2671,11 @@ class Scene(QWidget):
         if mask.isEmpty():
             self.input.hide()
         else:
-            self.input.setMask(mask)
+            self.input.setMask(mask.translated(-offset))
             if not self.input.isVisible():
                 self.input.show()
+                if self.input.origin_offset()!=offset:
+                    self.input.setMask(mask.translated(-self.input.origin_offset()))
 
     def _paint_drop(self, p, x, y, layer, length):
         lyr = RAIN_LAYERS[layer]
@@ -3312,7 +3340,7 @@ def test(scene,fixture):
     from PySide6.QtGui import QMouseEvent, QKeyEvent
     from PySide6.QtCore import QEvent
     def double_click():
-        point=scene.truck_box().center()
+        point=scene.truck_box().center()-QPointF(scene.input.origin_offset())
         scene.input.mouseDoubleClickEvent(QMouseEvent(QEvent.MouseButtonDblClick,point,point,Qt.LeftButton,Qt.LeftButton,Qt.NoModifier))
     double_click()
     assert scene.manual
@@ -3394,7 +3422,7 @@ def test(scene,fixture):
     scene.balls=[Ball(400,400,[15])]
     scene._mask_sig=None
     scene.update_input_mask()
-    assert scene.input.isVisible() and scene.input.mask().contains(QPoint(400,385))
+    assert scene.input.isVisible() and scene.input.mask().contains(QPoint(400,385)-scene.input.origin_offset())
     scene.input.hide()
     sig=scene.visual_signature()
     assert sig==scene.visual_signature()
@@ -3518,7 +3546,7 @@ def test(scene,fixture):
     scene.physics()
     before=sum(scene.edges[1].snow)+sum(scene.edges[0].snow)
     class FakeClick:
-        def position(self): return QPointF(300,485)
+        def position(self): return QPointF(300,485)-QPointF(scene.input.origin_offset())
     scene.input.mouseDoubleClickEvent(FakeClick())
     assert blast not in scene.balls and len(scene.clumps)>=8 and len(scene.flakes)>=8 and scene.pops
     assert not scene.grab().isNull()
@@ -3900,7 +3928,14 @@ def test(scene,fixture):
     assert sample(70,107).alpha()==0 and sample(90,95).alpha()==0
     assert not scene.build_mask().contains(QPoint(90,95))
     assert sample(350,155).alpha()==255
+    scene.sync_notifications([(origin.x(),origin.y(),scene.width(),scene.height())])
+    assert scene.banner_active and scene.notifications.isEmpty()
+    assert sample(70,107).alpha()>0 and scene.build_mask().contains(QPoint(90,95))
+    if sys.platform=="darwin":
+        assert overlay.level()<23
     scene.sync_notifications([])
+    if sys.platform=="darwin":
+        assert overlay.level()==NSStatusWindowLevel
     assert sample(70,107).alpha()>0 and scene.build_mask().contains(QPoint(90,95))
     scene.config['lights']=False
     scene.ledge_hits=0
@@ -4014,7 +4049,7 @@ def main():
                 from PySide6.QtGui import QMouseEvent
                 from PySide6.QtCore import QEvent
                 def mouse(kind,x,y):
-                    pt=QPointF(x,y)
+                    pt=QPointF(x,y)-QPointF(s.input.origin_offset())
                     release=kind==QEvent.MouseButtonRelease
                     btn=Qt.NoButton if kind==QEvent.MouseMove else Qt.LeftButton
                     e=QMouseEvent(kind,pt,pt,btn,Qt.NoButton if release else Qt.LeftButton,Qt.NoModifier)
@@ -4040,10 +4075,38 @@ def main():
                 switches['limit_balls'].click()
                 assert config['limit_balls']
                 s.balls=[]
+                original=s.input.geometry()
+                s.input.setGeometry(s.geometry().adjusted(0,24,0,0))
+                floor=s.edges[0]
+                floor.snow=[10.]*len(floor.snow)
+                s.update_input_mask()
+                fy=int(floor.y)-4
+                local=s.input.mapFromGlobal(s.mapToGlobal(QPoint(120,fy)))
+                assert s.input.rect().contains(local) and s.input.mask().contains(local)
+                mouse(QEvent.MouseButtonPress,120,fy)
+                mouse(QEvent.MouseMove,280,fy)
+                for _ in range(30):
+                    s.physics()
+                ball=s.drag
+                assert ball.radii[0]>3
+                mouse(QEvent.MouseButtonRelease,280,fy)
+                ball.y=floor.y
+                ball.vx=ball.vy=0
+                s.update_input_mask()
+                cx,cy=int(ball.x),int(ball.y-ball.radii[0])
+                assert s.input.mask().contains(QPoint(cx,cy)-s.input.origin_offset())
+                mouse(QEvent.MouseButtonPress,cx,cy)
+                assert s.drag is ball
+                mouse(QEvent.MouseMove,cx+50,cy-80)
+                s.physics()
+                assert ball.y<floor.y
+                mouse(QEvent.MouseButtonRelease,cx+50,cy-80)
+                s.input.setGeometry(original)
+                s.balls=[]
                 s.send(0,350)
                 s.facing=-1
                 s.update_input_mask()
-                assert s.input.mask().contains(QPoint(410,s.floor_y()-30))
+                assert s.input.mask().contains(QPoint(410,s.floor_y()-30)-s.input.origin_offset())
                 mouse(QEvent.MouseButtonPress,410,s.floor_y()-30)
                 mouse(QEvent.MouseMove,270,238)
                 mouse(QEvent.MouseButtonRelease,270,238)
