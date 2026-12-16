@@ -456,7 +456,48 @@ def _dot(p, x, y, r, c):
     p.drawEllipse(QPointF(x, y), r, r)
 
 
-def draw_snow_cap(p, x, y, w, hwin, snow, base=None, seed=0, lip_scale=1.0):
+def paint_cap(p,d,color,seed):
+    """Reuse just this ledge's narrow Retina strip until its snow changes."""
+    scale=p.device().devicePixelRatioF()
+    top=int(MAX_PILE)+4
+    if (not scale.is_integer() or d.width>8192 or max(d.snow)>MAX_PILE
+            or d.x!=int(d.x) or d.y!=int(d.y)):
+        draw_snow_cap(p,d.x,d.y,d.width,d.height,d.snow,color,seed)
+        return
+    heights=tuple(d.snow)
+    # End heights change the corner overhangs and the placement of sparkles.
+    signature=(d.width,bool(d.height),color.rgba(),seed,scale,heights[0],heights[-1])
+    cached=getattr(d,'_cap',None)
+    if cached is None or cached[0]!=signature:
+        image=QImage(int((d.width+24)*scale),int((top+30)*scale),QImage.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(scale)
+        image.fill(Qt.transparent)
+        old=()
+    else:
+        _,old,image=cached
+    if heights!=old:
+        qp=QPainter(image)
+        qp.setRenderHint(QPainter.Antialiasing)
+        # Repaint only strips whose interpolation samples changed. Overlap
+        # the paths outside each clip to keep joins and antialiasing seamless.
+        for start in range(0,d.width,160):
+            stop=min(start+160,d.width)
+            left,right=max(0,start//5-2),stop//5+3
+            if old and heights[left:right]==old[left:right]:
+                continue
+            x0=start if start else -12
+            x1=stop if stop<d.width else stop+12
+            qp.setClipRect(QRect(12+x0,0,x1-x0,top+30))
+            qp.setCompositionMode(QPainter.CompositionMode_Clear)
+            qp.fillRect(qp.clipBoundingRect(),Qt.transparent)
+            qp.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            draw_snow_cap(qp,12,top,d.width,d.height,d.snow,color,seed,span=(x0,x1))
+        qp.end()
+        d._cap=(signature,heights,image)
+    p.drawImage(QPointF(d.x-12,d.y-top),image)
+
+
+def draw_snow_cap(p, x, y, w, hwin, snow, base=None, seed=0, lip_scale=1.0, span=None):
     """Snow cap with gradient, blue bottom shade, tapered ends and corner lips."""
     n = len(snow)
     if n == 0 or not any(h > 0 for h in snow):
@@ -495,27 +536,30 @@ def draw_snow_cap(p, x, y, w, hwin, snow, base=None, seed=0, lip_scale=1.0):
     R = min(9.0, 4.0 + right_h * 0.45) * lip_scale
     droop_l = min(11.0, 2.0 + left_h * 0.7) * lip_scale
     droop_r = min(11.0, 2.0 + right_h * 0.7) * lip_scale
-    pts, top_pts, bot_pts = [], [], []
+    top_pts, bot_pts = [], []
 
     def add(px, bottom, thick):
         top = bottom - thick
-        pts.append(QPointF(x + px, top))
         top_pts.append(QPointF(x + px, top))
         bot_pts.append(QPointF(x + px, bottom))
 
-    if L > 0.2:
+    steps = max(8, int(w / 2.0))
+    left,right=span or (-12,w+12)
+    first=max(0,math.floor((left-8)*steps/w))
+    last=min(steps,math.ceil((right+8)*steps/w))
+    if first==0 and L > 0.2:
         steps_l = max(2, int(L / 1.5))
         for k in range(steps_l):
             u = k / steps_l
             px = -L + u * L
             q = math.sqrt(max(0.0, 1 - (1 - u) ** 2))
             add(px, base_y(0.0) + droop_l * q * (1 - u), left_h * 0.82 * q)
-    steps = max(8, int(w / 2.0))
-    for k in range(steps + 1):
+    start=len(top_pts)
+    for k in range(first,last+1):
         px = w * k / steps
         taper = 0.82 + 0.18 * smoothstep(min(px, w - px) / 26.0)
         add(px, base_y(px), max(0.0, hf(px)) * taper)
-    if R > 0.2:
+    if last==steps and R > 0.2:
         steps_r = max(2, int(R / 1.5))
         for k in range(1, steps_r + 1):
             v = k / steps_r
@@ -523,7 +567,7 @@ def draw_snow_cap(p, x, y, w, hwin, snow, base=None, seed=0, lip_scale=1.0):
             q = math.sqrt(max(0.0, 1 - v * v))
             add(px, base_y(float(w)) + droop_r * q * v, right_h * 0.82 * q)
     path = QPainterPath()
-    path.addPolygon(QPolygonF(pts + bot_pts[::-1]))
+    path.addPolygon(QPolygonF(top_pts + bot_pts[::-1]))
     path.closeSubpath()
     p.save()
     p.translate(0, 2)
@@ -541,7 +585,7 @@ def draw_snow_cap(p, x, y, w, hwin, snow, base=None, seed=0, lip_scale=1.0):
     p.setBrush(g)
     p.drawPath(path)
     p.setClipPath(path, Qt.IntersectClip)
-    inner = [q for q in bot_pts if 0 <= q.x() - x <= w]
+    inner = bot_pts[start:start+last-first+1]
     if inner:
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(shade, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
@@ -550,7 +594,7 @@ def draw_snow_cap(p, x, y, w, hwin, snow, base=None, seed=0, lip_scale=1.0):
         for q in inner[1:]:
             shade_path.lineTo(q.x(), q.y() - 1.2)
         p.drawPath(shade_path)
-    inner_top = [q for q in top_pts if 0 <= q.x() - x <= w]
+    inner_top = top_pts[start:start+last-first+1]
     if inner_top:
         p.setPen(QPen(hl, 1.3))
         hl_path = QPainterPath()
@@ -563,8 +607,11 @@ def draw_snow_cap(p, x, y, w, hwin, snow, base=None, seed=0, lip_scale=1.0):
     for _ in range(int(max(4, w * 0.06))):
         px = rnd.uniform(-L, w + R)
         py = rnd.uniform(y - 11, y + 13)
-        p.setBrush(QColor(255, 255, 255, rnd.randint(28, 75)))
-        p.drawEllipse(QPointF(x + px, py), rnd.uniform(0.4, 0.8), rnd.uniform(0.3, 0.6))
+        alpha=rnd.randint(28,75)
+        rx,ry=rnd.uniform(.4,.8),rnd.uniform(.3,.6)
+        if left-2<=px<=right+2:
+            p.setBrush(QColor(255,255,255,alpha))
+            p.drawEllipse(QPointF(x+px,py),rx,ry)
     p.restore()
 
 
@@ -1388,7 +1435,8 @@ class Scene(QWidget):
                 continue
             limit=14 if key==0 else 7
             changes=[0.0]*n
-            for i,h in enumerate(d.snow):
+            unstable=max(d.snow)-min(d.snow)>3.2
+            for i,h in enumerate(d.snow if unstable else ()):
                 if h<=4.0:
                     continue
                 for j in (i-1,i+1):
@@ -2660,10 +2708,45 @@ class Scene(QWidget):
                 pr[2]+=1
             self.prints=[pr for pr in self.prints if pr[2]<420]
         sig=self.visual_signature()
-        if self._animating(mode) or sig!=self._visual_sig:
+        if self._animating(mode) or sig!=self._visual_sig or getattr(self,"_last_flakes",None):
+            self.refresh_frame(sig)
             self._visual_sig=sig
-            self.update()
         self.update_input_mask()
+
+    def refresh_frame(self,sig):
+        # A changed layout, interaction or weather effect still gets a full paint.
+        # In steady snow, invalidate the old and new flake positions plus the lights.
+        if (self.config['mode']!=0 or self.balls or self.blade or self.birds
+                or self.clumps or self.pops or self.prints or self.wet or self.debris
+                or self.splashes or self.flash or self.bolt or len(self.flakes)>160):
+            self._last_flakes=None
+            self.update()
+            return
+        dirty=QRegion()
+        for x,y,_,_,r,*_ in self.flakes:
+            size=math.ceil(r)+2
+            dirty|=QRect(int(x)-size,int(y)-size,size*2+1,size*2+1)
+        old=getattr(self,'_last_flakes',None)
+        self._last_flakes=dirty
+        prev=self._visual_sig
+        if old is None or prev is None or sig[:3]!=prev[:3] or len(sig[3])!=len(prev[3]):
+            self.update()
+            return
+        dirty=dirty.united(old)
+        for before,after in zip(prev[3],sig[3]):
+            if before[:5]!=after[:5] or before[6]!=after[6]:
+                self.update()
+                return
+            if before[5]!=after[5]:
+                _,x,y,w,_,snow,_=after
+                height=math.ceil(max(max(snow),max(before[5])))+4
+                dirty|=QRect(int(x)-13,int(y)-height,w+26,height+36)
+        if self.config['lights']:
+            for key,d in self.edges.items():
+                if key:
+                    dirty|=QRect(int(d.x)-3,int(d.y)-13,d.width+20,41)
+        if not dirty.isEmpty():
+            self.update(dirty)
 
     def visual_signature(self):
         return (self.config['mode'],self.config['lights'],self.config.get('behind'),
@@ -2677,11 +2760,21 @@ class Scene(QWidget):
                 tuple((round(p[0],1),round(p[1],1),p[2]) for p in self.pops),
                 tuple((k,round(v,2)) for k,v in sorted(self.wet.items())))
 
+    def hit_heights(self,key,d):
+        # A flake or penguin moving elsewhere should not rebuild this ridge.
+        signature=(tuple(d.snow),None if key else tuple(self.brushed_floor.items()))
+        cached=getattr(d,'_hits',None)
+        if cached is None or cached[0]!=signature:
+            heights=tuple((math.ceil(h) if h>=1 else 0) if key else self.floor_hit_height(i,h)
+                          for i,h in enumerate(d.snow))
+            d._hits=(signature,heights)
+        return d._hits[1]
+
     def mask_signature(self):
         snow=()
         if self.config['mode']==0:
             snow=tuple((key,int(d.x),int(d.y),d.width,d.height,
-                        tuple(math.ceil(h) if key else self.floor_hit_height(i,h) for i,h in enumerate(d.snow)))
+                        self.hit_heights(key,d))
                        for key,d in self.edges.items())
         return (self.config['mode']==0,snow,tuple(ball_shapes(b) for b in self.balls),
                 tuple(b.box().toAlignedRect().getRect() for b in self.birds),
@@ -2693,11 +2786,10 @@ class Scene(QWidget):
             occluders=QRegion()
             for key,d in self.edges.items():
                 rects=[]
-                for i,h in enumerate(d.snow):
-                    if h<(1 if key else .2):
+                for i,height in enumerate(self.hit_heights(key,d)):
+                    if not height:
                         continue
                     x=int(d.x+i*5)
-                    height=math.ceil(h) if key else self.floor_hit_height(i,h)
                     top=int(d.y)-height
                     if rects and rects[-1][0]+rects[-1][2]==x and rects[-1][1]==top and rects[-1][3]==height:
                         prev=rects[-1]
@@ -2801,6 +2893,47 @@ class Scene(QWidget):
             p.setPen(QPen(QColor(255, 252, 228, int(250*fade)), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.drawPolyline(poly)
 
+    def paint_lights(self,p,d,visible,bulbs):
+        # The same bulb index pulses in sync across windows. Reuse its
+        # exact antialiased image for this frame only, including the halo.
+        p.setPen(Qt.NoPen)
+        scale=p.device().devicePixelRatioF()
+        for i in range(d.width//26):
+            cx=d.x+13+i*26
+            cy=d.y+7+4*math.sin(i)
+            left,top=math.floor(cx)-15,math.floor(cy)-15
+            if not visible.intersects(QRect(left,top,31,31)):
+                continue
+            if bulbs is None:
+                self.draw_bulb(p,i,cx,cy)
+                continue
+            if i not in bulbs:
+                img=QImage(int(30*scale),int(30*scale),QImage.Format_ARGB32_Premultiplied)
+                img.setDevicePixelRatio(scale)
+                img.fill(Qt.transparent)
+                q=QPainter(img)
+                q.setRenderHint(QPainter.Antialiasing)
+                q.setPen(Qt.NoPen)
+                self.draw_bulb(q,i,cx-left,cy-top)
+                q.end()
+                bulbs[i]=img
+            p.drawImage(QPoint(left,top),bulbs[i])
+
+    def draw_bulb(self,p,i,cx,cy):
+        tint=QColor(('#ff424a','#ffce21','#43ddec','#39df73')[i%4])
+        pulse=0.76+0.24*math.sin(self.tick/9+i)
+        halo=QRadialGradient(cx,cy,14)
+        for stop,alpha in ((0,210),(.36,125),(.65,48),(1,0)):
+            glow=QColor(tint)
+            glow.setAlpha(round(alpha*pulse))
+            halo.setColorAt(stop,glow)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(cx,cy),14,14)
+        p.setBrush(tint)
+        p.drawEllipse(QPointF(cx,cy),3,4)
+        p.setBrush(QColor(255,255,235,215))
+        p.drawEllipse(QPointF(cx-.6,cy-1),1.35,1.35)
+
     def paintEvent(self,event):
         p=QPainter(self)
         p.setCompositionMode(QPainter.CompositionMode_Source)
@@ -2815,32 +2948,26 @@ class Scene(QWidget):
             p.drawEllipse(QPointF(x,y),r,r)
         p.save()
         region=QRegion(self.rect())
+        repaint=event.region()
+        dpr=p.device().devicePixelRatioF()
+        bulbs={} if (dpr.is_integer() and len(self.edges)>2 and
+                     all(d.x==int(d.x) and d.y==int(d.y) for d in self.edges.values())) else None
         for key,d in self.edges.items():
             # Floor snow and the blade share the foreground, including over a maximized window.
-            p.setClipRegion(region if key or self.config.get('behind') else QRegion(self.rect()))
+            visible=region if key or self.config.get('behind') else QRegion(self.rect())
+            p.setClipRegion(visible)
             if key and self.wet.get(key,0.0)>0.03:
                 draw_wet_rim(p,d,self.wet[key])
             if any(d.snow):
-                draw_snow_cap(p,d.x,d.y,d.width,d.height,d.snow,color,key if isinstance(key,int) else 0)
+                band=QRectF(d.x-12,d.y-max(d.snow)-3,d.width+24,max(d.snow)+33).toAlignedRect()
+                if repaint.intersects(band) and (not key or region.intersects(band)):
+                    paint_cap(p,d,color,key if isinstance(key,int) else 0)
             if d.litter:
                 draw_litter(p,d)
             if key and d.y>=1 and self.config["lights"]:
-                p.setPen(Qt.NoPen)
-                for i in range(d.width//26):
-                    cx=d.x+13+i*26
-                    cy=d.y+7+4*math.sin(i)
-                    tint=QColor(('#ff424a','#ffce21','#43ddec','#39df73')[i%4])
-                    pulse=0.76+0.24*math.sin(self.tick/9+i)
-                    halo=QRadialGradient(cx,cy,14)
-                    for stop,alpha in ((0,210),(.36,125),(.65,48),(1,0)):
-                        glow=QColor(tint)
-                        glow.setAlpha(round(alpha*pulse))
-                        halo.setColorAt(stop,glow)
-                    p.setBrush(halo)
-                    p.drawEllipse(QPointF(cx,cy),14,14)
-                    p.setBrush(tint)
-                    p.drawEllipse(QPointF(cx,cy),3,4)
-                    dot(cx-.6,cy-1,1.35,QColor(255,255,235,215))
+                band=QRect(int(d.x)-3,int(d.y)-13,d.width+20,41)
+                if visible.intersects(band) and repaint.intersects(band):
+                    self.paint_lights(p,d,visible.intersected(repaint),bulbs)
             if key:
                 region-=QRegion(int(d.x),int(d.y),d.width,d.height)
         p.restore()
@@ -2855,8 +2982,11 @@ class Scene(QWidget):
         for x,y,layer,length,mul in self.rain:
             self._paint_drop(p,x,y,layer,length)
         self._paint_splashes(p)
-        for flake in self.flakes:
-            dot(flake[0],flake[1],flake[4],color)
+        if self.flakes:
+            p.setPen(Qt.NoPen)
+            p.setBrush(color)
+            for flake in self.flakes:
+                p.drawEllipse(QPointF(flake[0],flake[1]),flake[4],flake[4])
         for x,y,r,_ in self.leaves:
             dot(x,y,r,color)
         for x,y,r,_ in self.petals:
@@ -4001,6 +4131,12 @@ def test(scene,fixture):
         assert overlay.level()==NSStatusWindowLevel
     assert sample(70,107).alpha()>0 and scene.build_mask().contains(QPoint(90,95))
     scene.config['lights']=False
+    # A change across a cache seam, including clearing a strip, must match a cold render.
+    for depth in (3.5,0,11):
+        back.snow[30:35]=[depth]*5
+        warm=scene.grab(QRect(300,130,100,60)).toImage()
+        back._cap=None
+        assert warm==scene.grab(QRect(300,130,100,60)).toImage()
     scene.ledge_hits=0
     scene.flakes=[[200,88,0,0,2,0]]
     scene._step_snow(False)
